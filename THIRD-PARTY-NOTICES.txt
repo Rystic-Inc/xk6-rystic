@@ -1,0 +1,39 @@
+THIRD-PARTY NOTICES FOR k6-rystic
+==================================
+
+k6-rystic is a custom build of Grafana k6 extended with the Rystic Shipyard
+k6 extension module (github.com/Rystic-Inc/xk6-rystic).
+
+------------------------------------------------------------------------
+1. Grafana k6 (go.k6.io/k6 v1.8.3)
+------------------------------------------------------------------------
+
+License: GNU Affero General Public License v3.0 (AGPL-3.0)
+Upstream source: https://github.com/grafana/k6 (tag v1.8.3)
+License text: https://www.gnu.org/licenses/agpl-3.0.txt
+
+WRITTEN OFFER FOR CORRESPONDING SOURCE (AGPL-3.0 Section 6 & 13):
+
+Because k6-rystic combines Grafana k6 (AGPL-3.0) with the xk6-rystic
+extension, the combined k6-rystic binary is distributed under the terms of
+the GNU Affero General Public License v3.0 (AGPL-3.0).
+
+The complete Corresponding Source required to build k6-rystic — including
+go.mod (pinning go.k6.io/k6 v1.8.3), go.sum, build.sh, LICENSE, and all
+extension source code — is publicly available at:
+
+  https://github.com/Rystic-Inc/xk6-rystic
+
+You may also rebuild k6-rystic from that repository using Go and xk6 via
+`./build.sh`, with GOOS and GOARCH set for your target platform.
+
+------------------------------------------------------------------------
+2. Rystic xk6-rystic extension (github.com/Rystic-Inc/xk6-rystic)
+------------------------------------------------------------------------
+
+License: Apache License 2.0 (see LICENSE)
+Source:  https://github.com/Rystic-Inc/xk6-rystic
+
+Note: Rystic simulator container images and the Rystic CLI (`rystic`) are
+separate programs communicating with k6-rystic over process/loopback
+boundaries and are not derivative works of k6.

@@ -1,0 +1,5 @@
+{
+  "extends": "../../../tsconfig.json",
+  "files": ["../../../js/rystic.d.ts"],
+  "include": ["*.spec.ts"]
+}

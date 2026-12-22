@@ -1,0 +1,12 @@
+{
+  "private": true,
+  "description": "Typechecks journeys against rystic.d.ts and installs the libraries the journey tests' Chromium links; k6 itself needs none of this",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/k6": "1.7.0",
+    "playwright-core": "1.63.0",
+    "typescript": "7.0.2"
+  }
+}
