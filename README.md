@@ -283,6 +283,10 @@ calls anything.
   simulator's scripted turns. A turn gives `text`, a `tool` call with
   `input`, or `content` blocks, a `stopReason`, and `when` (`model`,
   `system`, `message`) to answer only the requests it matches.
+  For client-side tool search in Responses, use
+  `{ content: [{ type: "tool_search", input: { query: "orders" } }] }`.
+  Use `tool` for a function loaded by the next request's `tool_search_output`,
+  or for a function literally named `tool_search`.
   `disarm(sim)`, or `disarm()` for every simulator, turns the script off
   before the branch ends.
 - **Mail**: `deliverMail({ from, to, subject, text, user, cc, headers,
