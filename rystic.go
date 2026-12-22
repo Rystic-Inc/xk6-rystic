@@ -70,6 +70,8 @@ type API struct {
 	keeping  bool
 	position int
 	ordinals map[string]int
+	streams  *sse.Capture
+	objects  *objectWindow
 }
 
 // Read is one value a verb read from the world, as the script was handed
@@ -828,6 +830,12 @@ func (a *API) CopyIndex() (int, error) {
 // report a coverage gap without sending user data. (RYS-11925)
 func (a *API) appMap(verb string, keys []string, raw json.RawMessage) (sobek.Value, error) {
 	if keys == nil {
+		if w := a.objects; w != nil && verb == "appURL" {
+			var apps map[string]string
+			if json.Unmarshal(raw, &apps) == nil {
+				w.address(w.Service, apps[w.Service])
+			}
+		}
 		return a.parse(raw)
 	}
 	rt := a.vu.Runtime()
@@ -841,6 +849,9 @@ func (a *API) appMap(verb string, keys []string, raw json.RawMessage) (sobek.Val
 			var url string
 			if json.Unmarshal(raw, &url) != nil || url == "" {
 				return "", fmt.Errorf("rystic.%s: no URL", verb)
+			}
+			if verb == "appURL" {
+				a.objects.address(key, url)
 			}
 			return url, nil
 		})
@@ -889,24 +900,72 @@ func (a *API) NextBranch() (sobek.Value, error) { return a.do("nextBranch", nil,
 // BranchPointBegin asks whether this copy must run a branch point's prefix;
 // when it must, the runner has first put the copy in the parent's state.
 func (a *API) BranchPointBegin(name string) (sobek.Value, error) {
-	return a.do("branchPointBegin", named{name}, 0)
+	raw, err := a.raw("branchPointBegin", named{name}, 0)
+	if err != nil {
+		return nil, err
+	}
+	v, err := a.parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	return a.objectBegin(raw, v)
 }
 
 // BranchPointEnd reports a prefix's outcome; the runner snapshots on success.
 func (a *API) BranchPointEnd(name string, outcome map[string]any) (sobek.Value, error) {
-	return a.do("branchPointEnd", with(outcome, "name", name), 0)
+	report := with(outcome, "name", name)
+	a.objectEnd(report)
+	return a.do("branchPointEnd", report, 0)
 }
 
 // BranchBegin has the runner restore the branch's starting state.
-func (a *API) BranchBegin(path string) (sobek.Value, error) {
-	return a.do("branchBegin", struct {
+func (a *API) BranchBegin(path string, module ...*sse.API) (sobek.Value, error) {
+	raw, err := a.raw("branchBegin", struct {
 		Path string `json:"path"`
 	}{path}, 0)
+	if err != nil {
+		return nil, err
+	}
+	var begin map[string]json.RawMessage
+	if json.Unmarshal(raw, &begin) == nil && begin["stream_window"] != nil {
+		var window string
+		if len(module) == 1 && module[0] != nil && json.Unmarshal(begin["stream_window"], &window) == nil && window != "" {
+			a.streams = sse.Begin(module[0], window, func() (uint32, int) {
+				a.position++
+				return a.bridge.action, a.position
+			})
+		}
+		delete(begin, "stream_window")
+		raw, _ = json.Marshal(begin)
+	}
+	v, err := a.parse(raw)
+	if err == nil {
+		v, err = a.objectBegin(raw, v)
+	}
+	if c := a.streams; err == nil && c != nil {
+		// Return the hooks to the branch runner only. Neither the witness
+		// nor its write methods belong on the shared SSE API. (RYS-11949)
+		err = v.ToObject(a.vu.Runtime()).Set("streams", map[string]any{"origin": c.EvidenceOrigin, "check": c.EvidenceCheck, "publish": c.EvidencePublish})
+	}
+	return v, err
 }
 
 // BranchEnd reports the branch's verdict for the runner's ledger.
 func (a *API) BranchEnd(path string, verdict map[string]any) (sobek.Value, error) {
-	return a.do("branchEnd", with(verdict, "path", path), 0)
+	report := with(verdict, "path", path)
+	a.objectEnd(report)
+	delete(report, "streams")
+	if c := a.streams; c != nil {
+		c.Finish()
+		a.streams = nil
+		report["streams"] = c
+		// Preserve the grade even when adding private reads would exceed
+		// the runner bridge maxCall. A missing journal fails capture. (RYS-11949)
+		if body, err := json.Marshal(report); err != nil || len(body) > 16<<20 {
+			delete(report, "streams")
+		}
+	}
+	return a.do("branchEnd", report, 0)
 }
 
 func with(m map[string]any, key, value string) map[string]any {

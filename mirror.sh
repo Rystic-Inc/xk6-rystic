@@ -55,5 +55,5 @@ if git -C "$dest" diff --cached --quiet; then
 fi
 
 git -C "$dest" -c user.name="Rystic Release Bot" -c user.email="releases@rystic.ai" commit -q -m "mirror tools/xk6-rystic from rystic-sim@${commit:0:12}"
-git -C "$dest" push origin main
+git -C "$dest" push origin HEAD:refs/heads/main
 echo "mirror.sh: pushed ${commit:0:12} to $remote"

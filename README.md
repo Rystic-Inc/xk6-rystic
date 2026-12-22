@@ -455,6 +455,47 @@ The trace is **private** to the bridge. Only
 the runner selects facts for a stored artifact. Without the option,
 only branches report their ordinary assertion trace for the audit.
 
+An optional verifier `predicate` on branch begin selects one JSON
+subvalue of one HTTP read. The HTTP entry records only the extra
+prefix-match or own-property bit. The assertion reports `predicateBound`
+only for the reviewed subject and argument. The host checks both entries
+against its own policy and the actual matcher outcome. With
+`privateFailure`, the worker withholds exception details that could
+quote the subject in branch and branch-point reports. These options
+never supply a matcher result to a journey.
+
+The private diagnostic runner can request a `w29` HTTP identity
+observation only with capture and private failures enabled. Otherwise
+there is no observer. The native bridge checks an ordered request prefix
+against the application address the copy actually supplied and verifies
+the response before the journey sees it. It accepts only the reviewed
+test object ID shapes. On a selected assertion the subject must match
+the original answer. The bridge returns bounded counts, positions, status
+codes and scoped identity digests, not bodies, headers or request URLs.
+It discards an incomplete observation without changing the matcher or
+grade. The host still has to verify the independent store and original
+assertions. This is not a journey option.
+
+For a reviewed branch the runner can supply `literals` keyed by assertion
+position. The worker checks both operands directly, not their clipped
+quotations. It returns a witness only for an exact ordered string array
+or an approved body. A separate `socket` policy binds a single JSON
+delivery to the expected endpoint digest and the native message target,
+origin and action. A length or field assertion needs the delivered value
+itself. The stored evidence includes no endpoint, frame or body bytes.
+
+A captured branch can also request server-sent event evidence. The
+native module consumes the runner's one-use `stream_window` on
+`branchBegin` and supplies private hooks to the branch runner. It files
+the actual connection and the original events and poll arrays on the
+VU loop, in the same sequence as bridge reads. The tree records each
+handoff by object identity before restoring its audit stamp and binds
+each assertion when its matcher runs. With `stream_bind`, the module
+also keeps the successful POST response for identity checks. Only the
+native bridge adds the private `streams` journal to `branchEnd`. Neither
+this journal nor the audit trace is a public result. An absent or lost
+journal cannot prove a subscription and does not change the grade.
+
 Ordinary copies return both URL maps in one context call. A projected copy
 requires a worker that advertises observed lookups. It sends no URLs in
 `context`: `Object.keys(rystic.apps())` and `Object.keys(rystic.browserApps())`

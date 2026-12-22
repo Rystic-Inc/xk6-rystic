@@ -88,6 +88,7 @@ type API struct {
 	vu      modules.VU
 	reads   []sobek.Value
 	keeping bool
+	capture *Capture
 }
 
 // TakeReads is tree.js's: every event and array handed to the script since
@@ -215,6 +216,8 @@ func (a *API) client(o options) (*http.Client, func(), error) {
 type Stream struct {
 	vu      modules.VU
 	api     *API
+	capture *Capture
+	stream  int
 	url     string
 	client  *http.Client
 	release func()
@@ -267,6 +270,14 @@ func (a *API) open(ctx context.Context, rawURL string, o options) (*Stream, erro
 		cancel()
 		release()
 		return nil, fmt.Errorf("sse %s: %w", rawURL, err)
+	}
+	if c := a.capture; c != nil {
+		if o.reconnect || o.proxy != nil || len(o.ca) > 0 || o.lastEventID != "" || res.Request.Response != nil {
+			c.Lost = true
+		}
+		c.opened++
+		s.capture, s.stream = c, c.opened
+		s.observe("open", res.Request.URL.String(), 0, nil)
 	}
 	go s.run(res, done)
 	return s, nil
@@ -431,6 +442,7 @@ func (s *Stream) read(wait time.Duration, settle func(result) error) {
 // VU's event loop.
 func (s *Stream) handed(ev Event) sobek.Value {
 	v := eventValue(s.vu.Runtime(), ev)
+	s.observe("event", ev.Data, 0, v)
 	s.api.keep(v)
 	return v
 }
@@ -438,6 +450,7 @@ func (s *Stream) handed(ev Event) sobek.Value {
 // handedAll is the array of events as the script gets it, logged for tree.js.
 func (s *Stream) handedAll(events []any) sobek.Value {
 	v := s.vu.Runtime().NewArray(events...)
+	s.observe("poll", "", len(events), v)
 	s.api.keep(v)
 	return v
 }
@@ -465,7 +478,11 @@ func (a *API) Open(rawURL string, opts sobek.Value) (*Stream, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.open(a.vu.Context(), rawURL, o)
+	s, err := a.open(a.vu.Context(), rawURL, o)
+	if err != nil && a.capture != nil {
+		a.capture.Lost = true
+	}
+	return s, err
 }
 
 // Next is a promise of the next unread event. It rejects after timeoutMs, or
@@ -478,6 +495,10 @@ func (s *Stream) Next(timeoutMs int64) (*sobek.Promise, error) {
 	p, resolve, reject := rt.NewPromise()
 	s.read(millis(timeoutMs), func(res result) error {
 		if res.err != nil {
+			var timeout *timeoutError
+			if c := s.api.capture; c != nil && (!errors.As(res.err, &timeout) || c != s.capture) {
+				c.Lost = true
+			}
 			return reject(rt.NewGoError(res.err))
 		}
 		return resolve(s.handed(res.ev))
@@ -488,6 +509,11 @@ func (s *Stream) Next(timeoutMs int64) (*sobek.Promise, error) {
 // Poll drains every buffered event without waiting.
 func (s *Stream) Poll() sobek.Value {
 	s.mu.Lock()
+	// Poll still drains the buffer after disconnect, but it cannot
+	// attest that nothing else arrived on a live stream. (RYS-11949)
+	if c := s.api.capture; c != nil && (s.err != nil || s.closed) {
+		c.Lost = true
+	}
 	evs := s.buf
 	s.buf = nil
 	s.mu.Unlock()
@@ -511,6 +537,9 @@ func (s *Stream) Close() {
 // count-th). With neither, it reads until the stream ends. It rejects at
 // timeoutMs, which covers the connection too, and never throws.
 func (a *API) ReadUntil(rawURL string, opts sobek.Value) (*sobek.Promise, error) {
+	if a.capture != nil {
+		a.capture.Lost = true
+	}
 	rt := a.vu.Runtime()
 	p, resolve, reject := rt.NewPromise()
 	o, err := parseOptions(rt, opts)

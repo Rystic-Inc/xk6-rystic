@@ -12,6 +12,7 @@
 // reports what happened, with each branch's assertion trace; it writes no
 // verdict of its own.
 import { browser } from 'k6/browser';
+import { sha256 } from 'k6/crypto';
 import exec from 'k6/execution';
 import http from 'k6/http';
 import { WebSocket } from 'k6/websockets';
@@ -580,16 +581,17 @@ function asHanded(v) {
 function takeHostReads() {
   for (const r of rystic.takeReads()) noteHostRead({ source: r.source, ordinal: r.ordinal, value: asHanded(r.value) });
   for (const taken of sse.takeReads()) {
+    const origin = trace?.streams ? '@' + trace.streams.origin(taken) : '';
     const got = asHanded(taken);
     if (Array.isArray(got)) {
       // its events came over on their own; the array read is its length (RYS-10844)
-      const read = readAt('sse.events');
+      const read = readAt('sse.events' + origin);
       fileObject(got, read, true);
       notePrim(got.length, { ...read, count: true });
       if (got.length === 0) notePrim(EMPTY_ARRAY, read);
       continue;
     }
-    const read = readAt('sse.event');
+    const read = readAt('sse.event' + origin);
     fileObject(got, read, true);
     for (const part of [got.id, got.event, got.data]) if (typeof part === 'string' && part !== '') noteText(part, read, new Set());
   }
@@ -610,11 +612,27 @@ function forget() {
 
 // answered files one k6/http answer: its status, headers and body, and its
 // URL when it is not the one the journey asked for (null: unknown).
-function answered(res, asked = null, method = '') {
+function answered(res, asked = null, method = '', sent = null) {
   if (trace?.action) {
     takeHostReads();
     const h = { action: trace.action, after: rystic.evidencePosition(), at: callSite(), method, status: res?.status };
+    if (trace.predicate?.origin === trace.http.length + 1) predicateRead(trace, h, res?.body);
     trace.http.push(h);
+    // A private observer reads the original response before returning it.
+    // Never forward headers or retain request or response text. (RYS-11949)
+    if (trace.w29) {
+      try {
+        const req = res.request;
+        if (req.url === asked && req.method === method && req.body === (sent ?? '')) {
+          trace.w29.observe(trace.http.length, h.action, method, asked, res.url, h.status, req.body, res.body);
+        }
+      } catch {
+        // An incomplete journal cannot prove an identity. (RYS-11949)
+      }
+    }
+    if (trace.streamBind && method === 'post' && h.status === 200 && typeof res.body === 'string' && res.url === asked) {
+      trace.streams.publish(res.url, res.body, h.after);
+    }
     // Only a parsed answer can witness an absent field. Never file
     // undefined itself as a live value in the assertion audit. (RYS-11942)
     if (trace.absence && method === 'get' && h.status === 200 && typeof res.body === 'string') {
@@ -652,7 +670,7 @@ for (const name of ['get', 'post', 'put', 'patch', 'del', 'head', 'options']) {
 }
 {
   const request = http.request;
-  http.request = (...args) => answered(request.apply(http, args), args[1], args[0]);
+  http.request = (...args) => answered(request.apply(http, args), args[1], args[0], args[2]);
   const batch = http.batch;
   http.batch = (...args) => {
     const out = batch.apply(http, args);
@@ -749,6 +767,73 @@ for (const name of ['newContext', 'newPage']) {
   if (typeof f === 'function') browser[name] = async (...args) => browserObject(await f.apply(browser, args));
 }
 
+function exactArray(v, values) {
+  return Array.isArray(v) && Object.getPrototypeOf(v) === Array.prototype && v.length === values.length &&
+    Reflect.ownKeys(v).length === v.length + 1 && values.every((x, i) => {
+      const d = Object.getOwnPropertyDescriptor(v, i);
+      return d?.enumerable && d.value === x;
+    });
+}
+
+// An array must match when expect attributes the read and again at the
+// matcher. Neither audit quotations nor new payloads are proof. (RYS-11949)
+function literalWitness(a, actual, args, rule) {
+  if (!rule || a.action !== rule.action || args.length !== 1 || a.not) return;
+  if (rule.values === null) {
+    if (a.matcher !== 'toBe' || typeof actual !== 'string' || typeof args[0] !== 'string') return;
+    a.subject.text = a.expected[0].text = '[body]';
+    if (actual === args[0] && !/[\uD800-\uDFFF]/u.test(actual) && 'sha256:' + sha256(actual, 'hex') === rule.digest) a.literal = rule.digest;
+  } else if (a.matcher === 'toEqual' && exactArray(actual, rule.values) && exactArray(args[0], rule.values)) {
+    a.literal = rule.digest;
+  }
+}
+
+// Only native dispatch on this branch's single reviewed socket can bind
+// a frame. Calling the journey's own handler is not a receipt. (RYS-11949)
+function watchSocket(ws, protocols, params) {
+  const t = trace;
+  const p = t?.socket;
+  if (!p) return;
+  const endpoint = 'sha256:' + sha256(ws.url, 'hex');
+  if (t.upgrade || endpoint !== p.endpoint || protocols !== undefined || params !== undefined) {
+    t.unsupportedSocket = true;
+    return;
+  }
+  t.upgrade = t.action;
+  return (e) => {
+    try {
+      const row = typeof e.data === 'string' && parse(e.data);
+      if (trace !== t || e.target !== ws || e.origin !== ws.url || !isObject(row) || !Object.hasOwn(row, p.field)) {
+        t.unsupportedSocket = true;
+      } else if (!t.ready && row[p.field] === p.ready && t.action === t.upgrade) {
+        // The verified ready frame and the delivery share one socket
+        // source. Both can supply the same primitive. (RYS-11949)
+        t.ready = true;
+        return true;
+      } else if (t.ready && !t.delivery && row[p.field] === p.event) {
+        t.delivery = t.action;
+        t.frame = row;
+        t.endpoint = endpoint;
+        return true;
+      } else {
+        t.unsupportedSocket = true;
+      }
+    } catch {
+      t.unsupportedSocket = true;
+    }
+  };
+}
+
+function bindSocket(a, actual, position) {
+  const p = trace.socket;
+  if (!p || !a.subject.origins.includes('ws.message@1')) return;
+  const field = p.fields[position];
+  const matches = position === p.length
+    ? deepEqual(actual, [trace.frame])
+    : field && Object.hasOwn(trace.frame, field) && deepEqual(actual, trace.frame[field]);
+  if (!matches || trace.delivery !== a.action) trace.unsupportedSocket = true;
+}
+
 // listening is a WebSocket whose handlers file each text message, and a
 // close's code and reason, before they run. A close is the app's unless its
 // code is the one the body's first close() of the open socket sent, as k6
@@ -756,14 +841,17 @@ for (const name of ['newContext', 'newPage']) {
 // 1015). Each handler's event names this proxy as its target, so the body
 // closes through it. The socket's own properties cannot be redefined, so it
 // is reached through an empty object's proxy (RYS-11037).
-function listening(ws) {
+function listening(ws, observe) {
   let asked = null;
   let self = null;
   const handler = (type, fn) =>
     typeof fn !== 'function'
       ? fn
       : function (e) {
-          if (type === 'message' && e && typeof e.data === 'string') noteText(e.data, readAt('ws.message'), new Set());
+          if (type === 'message') {
+            const source = observe?.(e) ? 'ws.message@1' : 'ws.message';
+            if (e && typeof e.data === 'string') noteText(e.data, readAt(source), new Set());
+          }
           if (type === 'close' && e && typeof e.code === 'number' && e.code !== asked && ![1005, 1006, 1015].includes(e.code)) {
             const read = readAt('ws.close');
             notePrim(e.code, read);
@@ -871,7 +959,26 @@ function recording(actual) {
   }
   subject.live = o !== null && o.phase === trace.phase;
   if (o !== null && o.count) subject.count = true;
-  return { trace, subject, at: callSite() };
+  const rec = { trace, subject, at: callSite() };
+  if (trace.w29) {
+    try {
+      const count = Array.isArray(actual) ? actual.length : -1;
+      const id = count === 1 ? actual[0]?.id : actual;
+      trace.w29.check(trace.count + 1, trace.action, rec.at, count, typeof id === 'string' ? id : '');
+    } catch {
+      // The matcher still runs. A missing subject never binds. (RYS-11949)
+    }
+  }
+  if (trace.literals || trace.socket) {
+    rec.position = rec.at.split(':').slice(-2).join(':');
+    const rule = trace.literals?.[rec.position];
+    try {
+      if (rule && (rule.values === null || exactArray(actual, rule.values))) rec.rule = rule;
+    } catch {
+      // An unreadable operand cannot prove equality. (RYS-11949)
+    }
+  }
+  return rec;
 }
 
 // matchesEvery says a pattern matches every string: it matches the empty
@@ -886,6 +993,45 @@ function expectedOf(x, actual) {
   if (x !== null && typeof x === 'object' && x === actual) out.same = true;
   if (x instanceof RegExp && matchesEvery(x)) out.every = true;
   return out;
+}
+
+// Numeric selectors require array positions, not lookalike object keys.
+// Only the response bit travels with the HTTP record. (RYS-11949)
+function predicateRead(t, h, body) {
+  const p = t.predicate;
+  if (typeof body !== 'string') return;
+  try {
+    let value = parse(body);
+    for (const key of p.subject) {
+      if (/^[0-9]+$/.test(key) ? !Array.isArray(value) : !isObject(value)) return;
+      if (!Object.prototype.hasOwnProperty.call(value, key)) return;
+      value = value[key];
+    }
+    if (p.prefix && typeof value === 'string' && stringify(value).length <= QUOTE) h.predicate = value.startsWith(p.prefix);
+    else if (p.missing && isObject(value)) h.predicate = hasPath(value, p.missing)[0];
+    else return;
+    t.predicateValue = value;
+  } catch (_) {
+    // No witness from an unreadable answer. (RYS-11949)
+  }
+}
+
+// Require the entire JSON subvalue, not the audit's clipped description
+// or a collection of leaves that happened to have live origins. (RYS-11949)
+function witnessPredicate(a, actual, arg, t) {
+  const p = t.predicate;
+  if (!a.at.endsWith(':' + p.site) || a.expected.length !== 1) return;
+  const value = t.predicateValue;
+  if (p.prefix && typeof value === 'string' && value === actual &&
+      arg instanceof RegExp && arg.flags === '' && arg.source === '^' + p.prefix) {
+    a.predicateBound = true;
+  } else if (p.missing && arg === p.missing && isObject(value)) {
+    try {
+      a.predicateBound = canonical(value) === canonical(actual);
+    } catch (_) {
+      // Cycles and accessors are not a JSON observation. (RYS-11949)
+    }
+  }
 }
 
 // matchers are expect's matchers on actual. Given rec, each one enters the
@@ -948,11 +1094,25 @@ function matchers(actual, what, negated, rec) {
         if (rec.trace.action) {
           rec.trace.count += 1;
           a.action = rec.trace.action;
+          if (rec.trace.predicate) witnessPredicate(a, actual, args[0], rec.trace);
+          if (rec.position && rec.trace === trace) {
+            try {
+              literalWitness(a, actual, args, rec.rule);
+              bindSocket(a, actual, rec.position);
+            } catch {
+              rec.trace.unsupportedSocket = true;
+              delete a.literal;
+            }
+          }
           if (name === 'toHaveLength' && (typeof actual === 'string' || Array.isArray(actual))) a.length = actual.length;
         }
         rec.trace.assertions.push(a);
-        fn(...args);
-        a.outcome = 'passed';
+        try {
+          fn(...args);
+          a.outcome = 'passed';
+        } finally {
+          if (rec.trace.streams) rec.trace.streams.check(a);
+        }
       };
     }
   }
@@ -1026,7 +1186,8 @@ function scope(name, steps) {
       newContext,
       newPage: async (opts) => (await newContext(opts)).newPage(),
       webSocket: (url, protocols, params) => {
-        const ws = listening(new WebSocket(url, protocols, params));
+        const socket = new WebSocket(url, protocols, params);
+        const ws = listening(socket, watchSocket(socket, protocols, params));
         sockets.push(ws);
         return ws;
       },
@@ -1226,7 +1387,7 @@ function ended(report, timeout) {
 
 // A captured prefix has its own read phase. A branch always has the
 // ordinary audit trace even when evidence is off. (RYS-11934)
-function startTrace(capture, absence) {
+function startTrace(capture, absence, begin) {
   takeHostReads();
   phase += 1;
   forget();
@@ -1234,7 +1395,14 @@ function startTrace(capture, absence) {
   if (capture) {
     trace.action = 1;
     trace.http = [];
+    trace.predicate = begin?.predicate;
+    trace.privateFailure = begin?.privateFailure;
+    if (typeof begin?.w29?.observe === 'function') trace.w29 = begin.w29;
     trace.absence = absence;
+    trace.literals = begin?.literals;
+    trace.socket = begin?.socket;
+    trace.streams = begin?.streams;
+    trace.streamBind = begin?.stream_bind;
     trace.reads = new Map();
     trace.count = 0;
     rystic.evidenceAction(trace.action);
@@ -1243,7 +1411,21 @@ function startTrace(capture, absence) {
 
 function endTrace(report) {
   if (trace?.action) {
+    if (trace.streams) takeHostReads();
+    if (trace.w29) {
+      // Numeric checks and the two refusal literals are public. Keep
+      // all other string and collection previews out of the bridge. (RYS-11949)
+      for (const a of trace.assertions) {
+        for (const v of [a.subject, ...a.expected]) {
+          if (v.type === 'string' && v.text !== '""' && !trace.w29.safe?.some((text) => stringify(text) === v.text)) v.text = '"[private]"';
+          if ((v.type === 'array' && v.text !== '[]') || (v.type === 'object' && v.text !== '{}')) v.text = '[private]';
+        }
+      }
+    }
     report.trace = { assertions: trace.assertions, count: trace.count, actions: trace.action, http: trace.http };
+    if (trace.delivery && !trace.unsupportedSocket) {
+      report.trace.socket = { endpoint: trace.endpoint, open: trace.upgrade, action: trace.delivery };
+    }
     rystic.evidenceAction(0);
   }
   trace = null;
@@ -1259,7 +1441,7 @@ async function enter(name) {
   if (!begin.run) return;
   const started = Date.now();
   const s = scope(name, []);
-  if (begin.capture === true) startTrace(true);
+  if (begin.capture === true) startTrace(true, undefined, begin.w29 ? begin : undefined);
   // failed, not error, says whether the body threw: it may throw null.
   let failed = false;
   let error;
@@ -1272,12 +1454,12 @@ async function enter(name) {
     await s.close();
   }
   const outcome = { ok: !failed, ms: Date.now() - started };
-  if (failed) outcome.error = message(error);
+  if (failed) outcome.error = begin.privateFailure ? 'Private setup values withheld' : message(error);
   endTrace(outcome);
   ended(() => rystic.branchPointEnd(name, outcome), expired.has(error) ? error : null);
   if (failed) {
-    const e = new Error(`branch point ${name} failed: ${message(error)}`);
-    e.stack = stackOf(error) || e.stack;
+    const e = new Error(`branch point ${name} failed: ${outcome.error}`);
+    if (!begin.privateFailure) e.stack = stackOf(error) || e.stack;
     throw e;
   }
 }
@@ -1292,18 +1474,24 @@ async function runBranch(path) {
   try {
     if (!b) throw new Error(`branch ${path} is not declared in this script`);
     for (const name of b.at === null ? [] : chain(b.at)) await enter(name);
-    const begin = rystic.branchBegin(path);
+    const begin = rystic.branchBegin(path, sse);
     if (!isObject(begin) || !hasDeadline(begin)) {
       throw malformed('branchBegin', begin, '{ timeout_ms: a positive integer or null }');
     }
-    startTrace(begin.capture === true, begin.absence);
+    startTrace(begin.capture === true, begin.absence, begin);
     verdict.trace = { assertions: trace.assertions };
     await within(() => b.fn(s.ctx), begin.timeout_ms, `branch ${path}`);
   } catch (e) {
     verdict.status = expired.has(e) ? 'timedOut' : 'failed';
-    verdict.error = message(e);
-    const stack = stackOf(e);
-    if (stack) verdict.stack = stack;
+    if (trace?.privateFailure) {
+      // Both the error and its stack can quote the private subject. (RYS-11949)
+      verdict.error = 'Branch failed; private assertion values withheld';
+      if (trace.w29?.wait && message(e) === trace.w29.wait) verdict.error = trace.w29.wait;
+    } else {
+      verdict.error = message(e);
+      const stack = stackOf(e);
+      if (stack) verdict.stack = stack;
+    }
   } finally {
     endTrace(verdict);
     try {

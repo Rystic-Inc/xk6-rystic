@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Rystic-Inc/xk6-rystic/sse"
 	"go.k6.io/k6/js/modulestest"
 )
 
@@ -682,5 +683,27 @@ func TestEvidenceActionOnlyOnCapturedReads(t *testing.T) {
 		if got := <-actions; got != want {
 			t.Errorf("%q want %q", got, want)
 		}
+	}
+}
+
+func TestBranchStreamReportIsNative(t *testing.T) {
+	fb := &fakeBridge{answer: func(verb string) (int, string) {
+		if verb == "branchBegin" {
+			return 200, `{"result":{"stream_window":"private-canary","capture":true}}`
+		}
+		return 200, `{"result":null}`
+	}}
+	rt := newVU(t, fb, nil)
+	mod := new(sse.RootModule).NewModuleInstance(rt.VU)
+	if err := rt.VU.Runtime().Set("sse", mod.Exports().Default); err != nil {
+		t.Fatal(err)
+	}
+	got := run(t, rt, `const b=rystic.branchBegin("one",sse);rystic.branchEnd("one",{streams:"fake"});JSON.stringify(b)`)
+	if strings.Contains(got, "private-canary") {
+		t.Error("window escaped")
+	}
+	var report struct{ Streams struct{ Window string } }
+	if err := json.Unmarshal([]byte(fb.took()[1].Args), &report); err != nil || report.Streams.Window != "private-canary" {
+		t.Fatal("report not bound to the native window")
 	}
 }

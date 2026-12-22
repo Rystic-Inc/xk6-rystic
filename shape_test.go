@@ -180,6 +180,7 @@ func TestTreeRunBranchCapturesUIBeforeCloseEvenOnPass(t *testing.T) {
 	setup := `
 		const events = [];
 		const reported = {};
+		const sse = {};
 		const branches = new Map();
 		const expired = new WeakSet();
 		let phase = 0;
@@ -195,7 +196,10 @@ func TestTreeRunBranchCapturesUIBeforeCloseEvenOnPass(t *testing.T) {
 		function pastDeadline(m) { const e = new Error(m); expired.add(e); return e; }
 		const rystic = {
 			deadline() {},
-			branchBegin() { return { timeout_ms: null }; },
+			branchBegin(path, streams) {
+				if (streams !== sse) throw new Error('wrong stream module');
+				return { timeout_ms: null };
+			},
 			branchEnd(path, verdict) {
 				events.push('branchEnd:' + path);
 				reported[path] = verdict;
