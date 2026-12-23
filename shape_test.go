@@ -249,3 +249,94 @@ func TestTreeRunBranchCapturesUIBeforeCloseEvenOnPass(t *testing.T) {
 		t.Fatalf("got  %s\nwant %s", got.String(), want)
 	}
 }
+
+func TestTreeScopeCloseTimesOutOnWedgedPage(t *testing.T) {
+	source, err := os.ReadFile("tree/tree.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, diagBody, ok := strings.Cut(string(source), "const DIAG_DOM_MAX")
+	if !ok {
+		t.Fatal("missing DIAG_DOM_MAX")
+	}
+	diagBody, _, ok = strings.Cut(diagBody, "\n/**\n * The journey's default function.")
+	if !ok {
+		t.Fatal("missing run boundary")
+	}
+	rt := sobek.New()
+	setup := `
+		const events = [];
+		const reported = {};
+		const expired = new WeakSet();
+		const branches = new Map();
+		const points = new Map();
+		const sse = {};
+		let phase = 0;
+		let trace = null;
+		let timers = [];
+		function setTimeout(fn) { timers.push(fn); return timers.length; }
+		function clearTimeout() {}
+		function listening(ws) { return ws; }
+		class WebSocket {}
+		function takeHostReads() {}
+		function forget() {}
+		function chain() { return []; }
+		function show(v) { return JSON.stringify(v); }
+		function pastDeadline(m) { const e = new Error(m); expired.add(e); return e; }
+		const rystic = {
+			deadline() {},
+			branchBegin() { return { timeout_ms: null }; },
+			branchClosing(path) { events.push('branchClosing:' + path); },
+			branchEnd(path, verdict) {
+				events.push('branchEnd:' + path);
+				reported[path] = verdict;
+			},
+		};
+		const browser = {
+			async newContext() {
+				return {
+					async newPage() {
+						return {
+							isClosed: () => false,
+							url: () => 'http://app.local/hang',
+							content: async () => '<html>hang</html>',
+							screenshot: async () => new Uint8Array([1, 2, 3]),
+							close: () => new Promise(() => {}),
+						};
+					},
+					pages: () => [],
+					close: () => new Promise(() => {}),
+				};
+			},
+		};
+	`
+	if _, err := rt.RunString(setup + "const DIAG_DOM_MAX" + diagBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rt.RunString(`
+		branches.set('wedged-close', { path: 'wedged-close', at: null, fn: async (ctx) => { await ctx.newPage(); } });
+		let caught = null;
+		runBranch('wedged-close').catch((e) => { caught = e; });
+	`); err != nil {
+		t.Fatalf("sobek async run: %v", err)
+	}
+	if _, err := rt.RunString(`
+		if (timers.length === 0) throw new Error('expected close timeout timer');
+		timers[timers.length - 1]();
+	`); err != nil {
+		t.Fatalf("sobek fire close timer: %v", err)
+	}
+	got, err := rt.RunString(`JSON.stringify({
+		events,
+		status: reported['wedged-close']?.status,
+		teardownTimedOut: reported['wedged-close']?.teardown_timed_out,
+		workerStopped: caught !== null && expired.has(caught),
+	})`)
+	if err != nil {
+		t.Fatalf("sobek read: %v", err)
+	}
+	want := `{"events":["branchClosing:wedged-close","branchEnd:wedged-close"],"status":"passed","teardownTimedOut":true,"workerStopped":true}`
+	if got.String() != want {
+		t.Fatalf("got  %s\nwant %s", got.String(), want)
+	}
+}

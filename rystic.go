@@ -89,7 +89,8 @@ type Read struct {
 // that cannot be cancelled cannot touch the runner either (RYS-10561).
 var treeVerbs = map[string]bool{
 	"registerTree": true, "nextBranch": true, "branchPointBegin": true,
-	"branchPointEnd": true, "branchBegin": true, "branchEnd": true,
+	"branchPointEnd": true, "branchBegin": true, "branchClosing": true,
+	"branchEnd": true,
 }
 
 type copyContext struct {
@@ -949,6 +950,15 @@ func (a *API) BranchBegin(path string, module ...*sse.API) (sobek.Value, error) 
 		err = v.ToObject(a.vu.Runtime()).Set("streams", map[string]any{"origin": c.EvidenceOrigin, "check": c.EvidenceCheck, "publish": c.EvidencePublish})
 	}
 	return v, err
+}
+
+// BranchClosing tells the runner that a branch or branch-point body finished
+// and entered teardown so the runner arms its SIGKILL teardown watchdog even
+// when no branch deadline is set. (RYS-12216)
+func (a *API) BranchClosing(path string) (sobek.Value, error) {
+	return a.do("branchClosing", struct {
+		Path string `json:"path,omitempty"`
+	}{path}, 0)
 }
 
 // BranchEnd reports the branch's verdict for the runner's ledger.

@@ -1201,6 +1201,9 @@ const DIAG_PNG_MAX = 5 * 1024 * 1024;
 // window, bounding capture so a wedged page still leaves headroom to close and
 // report branchEnd before the runner fences the worker.
 const DIAG_CAPTURE_MS = 5000;
+// Bounds Page:Close and Context:Close so a wedged Chromium page cannot stall
+// branchEnd indefinitely; leaves headroom inside DefaultTeardownTimeout = 15s. (RYS-12216)
+const CLOSE_TIMEOUT_MS = 5000;
 const B64_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
 function bytesToBase64(data) {
@@ -1349,19 +1352,31 @@ function scope(name, steps) {
           // a context the body closed already
         }
       }
-      for (const p of open) {
-        try {
-          await p.close();
-        } catch (e) {
-          // a page the body closed already
+      const closing = (async () => {
+        for (const p of open) {
+          try {
+            await p.close();
+          } catch (e) {
+            // a page the body closed already
+          }
         }
-      }
-      for (const c of contexts.splice(0)) {
-        try {
-          await c.close();
-        } catch (e) {
-          // a context the body closed already
+        for (const c of contexts.splice(0)) {
+          try {
+            await c.close();
+          } catch (e) {
+            // a context the body closed already
+          }
         }
+        return false;
+      })();
+      let timer;
+      const timeout = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(true), CLOSE_TIMEOUT_MS);
+      });
+      try {
+        return await Promise.race([closing, timeout]);
+      } finally {
+        clearTimeout(timer);
       }
     },
   };
@@ -1496,6 +1511,17 @@ function endTrace(report) {
   trace = null;
 }
 
+// notifyClosing arms the runner's SIGKILL teardown watchdog before post-body
+// diagnostics and Page:Close run, even when BranchTimeout is 0. (RYS-12216)
+function notifyClosing(path) {
+  if (typeof rystic.branchClosing !== 'function') return;
+  try {
+    rystic.branchClosing(path);
+  } catch (e) {
+    // Older runners without branchClosing or already-fenced workers ignore it.
+  }
+}
+
 // enter builds a branch point on this copy when the runner says it is
 // missing; the runner has then put the copy in the parent's state.
 async function enter(name) {
@@ -1510,18 +1536,26 @@ async function enter(name) {
   // failed, not error, says whether the body threw: it may throw null.
   let failed = false;
   let error;
+  let closeTimedOut = false;
   try {
     await within(() => points.get(name).run(s.ctx), begin.timeout_ms, `branch point ${name}`);
   } catch (e) {
     failed = true;
     error = e;
   } finally {
-    await s.close();
+    notifyClosing(name);
+    closeTimedOut = Boolean(await s.close());
   }
   const outcome = { ok: !failed, ms: Date.now() - started };
   if (failed) outcome.error = begin.privateFailure ? 'Private setup values withheld' : message(error);
+  if (closeTimedOut) outcome.teardown_timed_out = true;
   endTrace(outcome);
-  ended(() => rystic.branchPointEnd(name, outcome), expired.has(error) ? error : null);
+  const late = expired.has(error)
+    ? error
+    : closeTimedOut
+      ? pastDeadline(`branch point ${name} browser teardown timed out: this worker stops`)
+      : null;
+  ended(() => rystic.branchPointEnd(name, outcome), late);
   if (failed) {
     const e = new Error(`branch point ${name} failed: ${outcome.error}`);
     if (!begin.privateFailure) e.stack = stackOf(error) || e.stack;
@@ -1536,6 +1570,7 @@ async function runBranch(path) {
   const verdict = { status: 'passed', steps: [] };
   const b = branches.get(path);
   const s = scope(path, verdict.steps);
+  let closeTimedOut = false;
   try {
     if (!b) throw new Error(`branch ${path} is not declared in this script`);
     for (const name of b.at === null ? [] : chain(b.at)) await enter(name);
@@ -1559,16 +1594,22 @@ async function runBranch(path) {
     }
   } finally {
     endTrace(verdict);
+    notifyClosing(path);
     try {
       const ui = await s.capturePage();
       if (ui) verdict.ui = ui;
     } catch (diagErr) {
       // failure diagnostics must never mask the branch outcome
     }
-    await s.close();
+    closeTimedOut = Boolean(await s.close());
   }
   verdict.ms = Date.now() - started;
-  const late = verdict.status === 'timedOut' ? pastDeadline(`branch ${path} timed out: this worker stops`) : null;
+  if (closeTimedOut) verdict.teardown_timed_out = true;
+  const late = verdict.status === 'timedOut'
+    ? pastDeadline(`branch ${path} timed out: this worker stops`)
+    : closeTimedOut
+      ? pastDeadline(`branch ${path} browser teardown timed out: this worker stops`)
+      : null;
   ended(() => rystic.branchEnd(path, verdict), late);
 }
 
