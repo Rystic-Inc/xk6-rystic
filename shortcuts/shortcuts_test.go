@@ -487,6 +487,7 @@ func TestApproveConsentTakesTheCallback(t *testing.T) {
 			async goto(url) { log.push(['goto', url]); await steps(arrive(url)); },
 			url() { return pageURL; },
 			locator(sel) {
+				if (sel.includes('name="action"')) return { count: async () => 0 };
 				if (sel === 'button[name="user"]') return { count: async () => buttons.length };
 				const m = /^button\[name="user"\]\[value="(.*)" i\]$/.exec(sel);
 				const user = m && m[1].replace(/\\(.)/g, '$1');

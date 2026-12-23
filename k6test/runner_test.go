@@ -305,6 +305,22 @@ type barrier struct {
 	released chan struct{}
 }
 
+// signInConsent is a consent screen that asks for an email first: a visitor
+// signs in, then allows one of their organizations or switches account.
+func signInConsent(w io.Writer, q url.Values, r *http.Request) {
+	form := fmt.Sprintf(`<form method="post" action="/signin-consent"><input type="hidden" name="redirect_uri" value="%s">`, html.EscapeString(q.Get("redirect_uri")))
+	who, err := r.Cookie("consent")
+	if err != nil {
+		if p := q.Get("problem"); p != "" {
+			fmt.Fprintf(w, `<p role="alert">%s</p>`, html.EscapeString(p))
+		}
+		fmt.Fprintf(w, `<main>%s<input type="email" name="email" required><button name="action" value="sign_in">Continue</button></form></main>`, form)
+		return
+	}
+	fmt.Fprintf(w, `<main><p>Signed in as <strong>%s</strong></p>%s<select name="organization_id"><option value="org_1" selected>Acme</option><option value="org_2">Birch</option></select>
+<button name="action" value="allow">Allow</button><button name="action" value="deny">Deny</button><button name="action" value="switch">Use another account</button></form></main>`, html.EscapeString(who.Value), form)
+}
+
 func newApp(t *testing.T) *app {
 	a := &app{subs: map[chan string]bool{}, barriers: map[string]*barrier{}}
 	quit := make(chan struct{})
@@ -385,6 +401,41 @@ func newApp(t *testing.T) *app {
 		}
 		to := r.Form.Get("redirect_uri") + "?" + url.Values{"code": {"code-" + user}, "state": {r.Form.Get("state")}}.Encode()
 		http.Redirect(w, r, to, http.StatusFound)
+	})
+	mux.HandleFunc("GET /people", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<!doctype html><title>People</title><table><tr><td>ann</td><td><button onclick="this.textContent='Removed'">Remove</button></td></tr>
+<tr><td>annie</td><td><button>Remove</button></td></tr></table><p role="status">Two   people</p><script>const status = "Two people"</script>`)
+	})
+	mux.HandleFunc("GET /install", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, `<main><form method="post"><select name="user"><option value="U1">Ann</option></select><button name="action" value="allow">Allow</button></form></main>`)
+	})
+	mux.HandleFunc("GET /verify", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"link":"http://%s/verify?token=t-1","path":"/verify"}`, r.Host)
+	})
+	mux.HandleFunc("GET /signin-consent", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		signInConsent(w, r.URL.Query(), r)
+	})
+	mux.HandleFunc("POST /signin-consent", func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		back := url.Values{"redirect_uri": {r.Form.Get("redirect_uri")}}
+		switch r.Form.Get("action") {
+		case "sign_in":
+			if r.Form.Get("email") == "nobody@example.com" {
+				back.Set("problem", "Enter a valid email address")
+			} else {
+				http.SetCookie(w, &http.Cookie{Name: "consent", Value: r.Form.Get("email"), Path: "/"})
+			}
+		case "switch":
+			http.SetCookie(w, &http.Cookie{Name: "consent", Path: "/", MaxAge: -1})
+		case "allow":
+			who, _ := r.Cookie("consent")
+			http.Redirect(w, r, r.Form.Get("redirect_uri")+"?"+url.Values{"code": {who.Value + "/" + r.Form.Get("organization_id")}}.Encode(), http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/signin-consent?"+back.Encode(), http.StatusSeeOther)
 	})
 	mux.HandleFunc("GET /oauth/callback", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()

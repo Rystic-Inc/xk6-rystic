@@ -18,6 +18,7 @@ import http from 'k6/http';
 import { WebSocket } from 'k6/websockets';
 import rystic from 'k6/x/rystic';
 import sse from 'k6/x/rystic/sse';
+import { WebURL, URLSearchParams, engineSelector } from 'k6/x/rystic/web';
 
 const points = new Map();
 const branches = new Map();
@@ -249,7 +250,7 @@ function deepEqual(a, b, path = new Map()) {
 // their parts.
 function sameContent(a, b, eq) {
   if (a instanceof Date) return Object.is(a.getTime(), b.getTime());
-  if (a instanceof RegExp) return String(a) === String(b);
+  if (a instanceof RegExp || a instanceof WebURL || a instanceof URLSearchParams) return String(a) === String(b);
   if (boxes.some((T) => a instanceof T)) return Object.is(a.valueOf(), b.valueOf());
   if (a instanceof Error) {
     const own = (e) => [e.name, e.message, e.cause, e.errors];
@@ -413,7 +414,8 @@ function notePrim(v, read) {
 }
 
 // noteKey keeps, for each record key (a value's or a key set's), the latest
-// phase that read it and every source that read it then.
+// phase that read it and every source that read it then. A part of an older
+// read's address never replaces a newer read.
 function noteKey(key, read) {
   const was = readPrims.get(key);
   if (was && was.phase === read.phase) {
@@ -421,6 +423,7 @@ function noteKey(key, read) {
     was.count = was.count || read.count;
     return;
   }
+  if (was && was.phase > read.phase) return;
   readPrims.set(key, { phase: read.phase, sources: new Set(read.sources), count: read.count });
 }
 
@@ -447,6 +450,8 @@ function noteText(text, read, seen) {
     notePrim(link, read);
     notePrim(link.replaceAll('&amp;', '&'), read);
   }
+  const query = /^https?:\/\/[^\s?#]*\?([^\s#]+)/.exec(t);
+  if (query !== null) notePrim(query[1], read);
 }
 
 // noteValue files a read value and its parts: a list's members and length,
@@ -662,15 +667,18 @@ function answered(res, asked = null, method = '', sent = null) {
   return res;
 }
 
+// asText is an address as k6 takes it.
+const asText = (url) => (url instanceof WebURL ? url.href : url);
+
 // k6/http's functions are one object every module of the VU shares, so
 // filing its answers here files the journey's.
 for (const name of ['get', 'post', 'put', 'patch', 'del', 'head', 'options']) {
   const f = http[name];
-  if (typeof f === 'function') http[name] = (...args) => answered(f.apply(http, args), args[0], name);
+  if (typeof f === 'function') http[name] = (url, ...rest) => answered(f.call(http, asText(url), ...rest), asText(url), name);
 }
 {
   const request = http.request;
-  http.request = (...args) => answered(request.apply(http, args), args[1], args[0], args[2]);
+  http.request = (method, url, ...rest) => answered(request.call(http, method, asText(url), ...rest), asText(url), method, rest[0]);
   const batch = http.batch;
   http.batch = (...args) => {
     const out = batch.apply(http, args);
@@ -687,8 +695,37 @@ for (const name of ['get', 'post', 'put', 'patch', 'del', 'head', 'options']) {
     return out;
   };
   const asyncRequest = http.asyncRequest;
-  if (typeof asyncRequest === 'function') http.asyncRequest = (...args) => asyncRequest.apply(http, args).then((res) => answered(res, args[1], args[0]));
+  if (typeof asyncRequest === 'function') http.asyncRequest = (method, url, ...rest) => asyncRequest.call(http, method, asText(url), ...rest).then((res) => answered(res, asText(url), method));
 }
+
+// A journey reads an address through URL as in a browser. The parts of an
+// address the app gave are that read's too, so an expect on one is live;
+// with a base, each part is the read's of the address it came from.
+function noteParts(given, parts) {
+  const read = given === null ? undefined : readPrims.get(primKey(given));
+  if (read) for (const part of parts) if (part !== '') notePrim(part, { phase: read.phase, sources: read.sources, count: false });
+}
+
+const pairsOf = (params) => [...params].flat();
+
+globalThis.URLSearchParams = class extends URLSearchParams {
+  constructor(init = undefined, changed = undefined) {
+    super(init, changed);
+    takeHostReads();
+    if (typeof init === 'string') noteParts(init.replace(/^\?/, ''), pairsOf(this));
+  }
+};
+globalThis.URL = class URL extends WebURL {
+  constructor(url, base = undefined) {
+    super(url, base);
+    takeHostReads();
+    const given = String(url);
+    const whole = base === undefined || WebURL.canParse(given);
+    const place = [this.origin, this.host, this.hostname, this.port];
+    noteParts(given, [this.pathname, this.search, this.hash, ...pairsOf(this.searchParams), ...(whole || /^\s*[\\/]{2}/.test(given) ? place : []), ...(whole ? [this.href] : [])]);
+    if (!whole) noteParts(String(base), place);
+  }
+};
 
 // A browser object (a context, page, locator, frame, element, request or
 // response) files what its methods return: a value as a dom.<method> read,
@@ -702,13 +739,40 @@ const browserIds = new WeakMap();
 let lastBrowserId = 0;
 const browserId = (p) => (unwrapped.has(p) ? browserIds.get(p) ?? browserIds.set(p, ++lastBrowserId).get(p) : undefined);
 
+// SELECTS are a page's or frame's methods whose first argument is a
+// selector, and SELECTS_IN those of a locator, frame locator or element.
+const SELECTS_IN = new Set(['locator', 'frameLocator', '$', '$$', 'waitForSelector']);
+const SELECTS = new Set([...SELECTS_IN, 'check', 'uncheck', 'setChecked', 'click', 'dblclick', 'dispatchEvent', 'fill', 'focus',
+  'getAttribute', 'hover', 'innerHTML', 'innerText', 'inputValue', 'isChecked', 'isDisabled', 'isEditable', 'isEnabled', 'isHidden',
+  'isVisible', 'press', 'selectOption', 'setInputFiles', 'tap', 'textContent', 'type']);
+// written is each selector as its journey wrote it, by the one k6 was given.
+const written = new Map();
+
+function selecting(o, method, args) {
+  if (typeof args[0] !== 'string' || !(typeof o.goto === 'function' ? SELECTS : SELECTS_IN).has(method)) return args;
+  const selector = engineSelector(args[0]);
+  if (selector === args[0]) return args;
+  written.set(selector, args[0]);
+  return [selector, ...args.slice(1)];
+}
+
+// goQuoted is a text as k6's errors quote it, without the quotes.
+const goQuoted = (text) => JSON.stringify(text).slice(1, -1).replace(/[\u00a0\u00ad\u200b]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+
+// asWritten names each selector in a k6 error as its journey wrote it.
+function asWritten(text) {
+  let out = text;
+  for (const [given, own] of written) out = out.replaceAll(goQuoted(given), () => own).replaceAll(given, () => own);
+  return out;
+}
+
 function browserObject(o) {
   if (o === null || typeof o !== 'object' || unwrapped.has(o)) return o;
   const p = new Proxy({}, {
     get(_, k) {
       const v = Reflect.get(o, k, o);
       if (typeof v !== 'function') return v;
-      return (...args) => browserResult(String(k), v.apply(o, args.map(unwrap)), args);
+      return (...args) => browserResult(String(k), v.apply(o, selecting(o, String(k), args).map(unwrap)), args);
     },
     set: (_, k, v) => Reflect.set(o, k, v),
     deleteProperty: (_, k) => Reflect.deleteProperty(o, k),
@@ -893,6 +957,7 @@ function listening(ws, observe) {
 // (RYS-10887, RYS-10914). undefined and a function are never read.
 function originOf(v, seen, memo = new Map()) {
   if (v === undefined || typeof v === 'function') return null;
+  if (v instanceof WebURL) return originOf(v.href, seen, memo);
   if (v === null || typeof v !== 'object') return readPrims.get(primKey(v)) ?? null;
   const own = readObjects.get(v);
   if (own && intact(v, memo)) return own;
@@ -1354,7 +1419,7 @@ function malformed(verb, answer, shape) {
 // message then ends in a fixed string, stackOf in no stack.
 function message(e) {
   try {
-    return String((e && e.message) || e);
+    return asWritten(String((e && e.message) || e));
   } catch (err) {
     // falls through to show
   }

@@ -1,7 +1,7 @@
 # xk6-rystic
 
 Branched user journeys on [k6](https://k6.io), run by `rystic verify` against
-Rystic simulators. This directory holds five parts:
+Rystic simulators. This directory holds six parts:
 
 | Part | What it is |
 |---|---|
@@ -9,7 +9,8 @@ Rystic simulators. This directory holds five parts:
 | `k6/x/rystic/sse` (`sse/`) | A k6 extension: a server-sent events client that reads on its own goroutine, so a virtual user can hold a stream open while it makes HTTP calls and drives a browser. |
 | `k6/x/rystic/tree` (`tree/`) | The branch-tree runtime a journey imports: `tree.js`, which `k6-rystic` serves itself, so no repository or checkout holds a copy. |
 | `k6/x/rystic/shortcuts` (`shortcuts/`) | One named call for each step journeys share: arm a fault, script a model, deliver a mail, read records, call an app, approve a consent page, lay a seed. `shortcuts.js`, served the same way. |
-| `js/rystic.d.ts` | TypeScript types for all four modules. |
+| `k6/x/rystic/web` (`web/`) | What browser code expects and k6 lacks: `URL` and `URLSearchParams`, which `tree.js` makes globals, and Playwright's text selectors, which it gives every page. `web.js`, served the same way; a journey does not import it. |
+| `js/rystic.d.ts` | TypeScript types for the four modules a journey imports. |
 
 ## License
 
@@ -344,7 +345,10 @@ calls anything.
   journey hands the query to the app through its own client. The callback
   is a GET the simulator redirects the browser to, never the authorize page
   or its form. An authorize URL that sends the browser straight back, as an
-  OAuth error does, returns that query, and a page that offers no user to
+  OAuth error does, returns that query. A page that asks for an email first,
+  as Clerk's does, is signed in to as `user` (switching account if someone
+  else is) and allowed, for `{ organization }`, an id or a name, when given.
+  A page that offers no user to
   choose, or a consent that lands anywhere else, throws, naming where.
 - **Seeds**: `laySeed(sim, seed)` lays a seed over the simulator's state:
   the JSON text a journey's `seed/<simulator>.json` holds, as k6's `open()`
@@ -380,6 +384,23 @@ const events = await sse.readUntil(url, { timeoutMs: 10000, until: (e) => e.even
 - The stream is read as the HTML standard's event-stream format defines it.
   With `reconnect: true` it reconnects when the server ends the stream,
   sending `Last-Event-ID`, after the server's `retry` or `retryMs`.
+
+
+### Selectors and addresses
+
+A page, frame, locator or element takes Playwright's `text=`, a quoted text,
+and `:has-text()`, `:text()` and `:text-is()` in a CSS selector. k6's own
+CSS engine has none of them, so `web.js` rewrites such a selector as the
+XPath that finds the same elements. In an open shadow root use `text=` or
+`getByRole`: k6 cannot act on what an XPath finds there. Any other selector
+reaches k6 as written, and an error names the selector the journey wrote.
+Beside a text it reads tags, ids, classes, attributes, the combinators,
+`:has()`, `:not()`, `:is()`, `:nth-child()` and the like, and refuses what
+it cannot carry over. A CSS class such as `:visible` is k6's own step, `>>
+visible=true`.
+
+`URL` and `URLSearchParams` are globals, for hosts written in ASCII. The
+parts of a `URL` made from an address the app gave count as that read.
 
 ## The bridge protocol
 

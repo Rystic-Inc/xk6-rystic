@@ -28,6 +28,7 @@ import (
 	_ "github.com/Rystic-Inc/xk6-rystic/shortcuts"
 	"github.com/Rystic-Inc/xk6-rystic/sse"
 	_ "github.com/Rystic-Inc/xk6-rystic/tree"
+	_ "github.com/Rystic-Inc/xk6-rystic/web"
 )
 
 func init() {

@@ -422,9 +422,14 @@ declare module 'k6/x/rystic/tree' {
   export interface BranchContext {
     /** The branch point's name or the branch's path. */
     name: string;
-    /** A browser context closed when the body ends, however it ends. */
+    /**
+     * A browser context closed when the body ends, however it ends. k6 holds
+     * one at a time: close it (`await context.close()`) before opening the
+     * next person's, and carry a session over with `context.cookies()` and
+     * `addCookies()`.
+     */
     newContext(options?: BrowserContextOptions): Promise<BrowserContext>;
-    /** A page in a new context closed when the body ends. */
+    /** A page in a new context closed when the body ends; a second tab is `page.context().newPage()`. */
     newPage(options?: BrowserContextOptions): Promise<Page>;
     /** A k6/websockets socket closed when the body ends, whose messages count as the app's answers. */
     webSocket(url: string, protocols?: string | string[], params?: object): import('k6/websockets').WebSocket;
@@ -644,7 +649,9 @@ declare module 'k6/x/rystic/shortcuts' {
    * Chooses `user` (an email or label) on a simulator's OAuth consent page,
    * in a page it closes, and returns the callback's query; the browser
    * stops at the authorize URL's redirect_uri, or `callback`, and an
-   * authorize URL that sends it straight back returns that query.
+   * authorize URL that sends it straight back returns that query. A page
+   * that asks for an email first is signed in to as `user` and allowed, for
+   * `organization` (its id or name) or else the one the page preselects.
    */
-  export function approveConsent(opener: PageOpener, authUrl: string, user: string, options?: { callback?: RegExp | string }): Promise<string>;
+  export function approveConsent(opener: PageOpener, authUrl: string, user: string, options?: { callback?: RegExp | string; organization?: string }): Promise<string>;
 }

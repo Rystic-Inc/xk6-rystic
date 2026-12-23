@@ -585,10 +585,11 @@ async function choose(page, user) {
  * opens a browser context of its own and closes it; given a browser
  * context, a page in it. The browser stops at the callback, the authorize
  * URL's redirect_uri or `callback`, so the journey hands the query to the
- * app itself.
+ * app itself. A page that asks for an email first is signed in to as `user`
+ * and allowed, for `organization` (an id or a name) when one is given.
  */
 export async function approveConsent(opener, authUrl, user, options = {}) {
-  takes('approveConsent', options, ['callback']);
+  takes('approveConsent', options, ['callback', 'organization']);
   need(user, 'approveConsent: user');
   const own = typeof opener?.newContext === 'function';
   if (!own && typeof opener?.newPage !== 'function') throw new TypeError('approveConsent: opener must be the body\'s context, a browser context or the browser');
@@ -601,7 +602,7 @@ export async function approveConsent(opener, authUrl, user, options = {}) {
   try {
     const page = await (context ?? opener).newPage();
     try {
-      return await consent(page, authUrl, user, atCallback);
+      return await consent(page, authUrl, user, atCallback, options.organization);
     } finally {
       await page.close();
     }
@@ -610,7 +611,33 @@ export async function approveConsent(opener, authUrl, user, options = {}) {
   }
 }
 
-async function consent(page, authUrl, user, atCallback) {
+const action = (name) => `button[name="action"][value="${name}"]`;
+
+// signIn takes a consent screen that asks for an email first to its Allow
+// button, as `user`: a visitor signed in as someone else switches first.
+async function signIn(page, user, organization) {
+  if ((await page.locator(action('allow')).count()) > 0) {
+    if ((await page.locator('main strong').first().innerText()).trim().toLowerCase() === user.toLowerCase()) return pick(page, organization);
+    await Promise.all([page.waitForNavigation(), page.locator(action('switch')).click()]);
+  }
+  await page.locator('input[name="email"]').fill(user);
+  await Promise.all([page.waitForNavigation(), page.locator(action('sign_in')).click()]);
+  const alert = page.locator('[role="alert"]');
+  if ((await alert.count()) > 0) throw new Error(`approveConsent: ${page.url()} refused ${user}: ${await alert.innerText()}`);
+  return pick(page, organization);
+}
+
+async function pick(page, organization) {
+  if (organization === undefined) return;
+  const select = page.locator('select[name="organization_id"]');
+  if ((await select.count()) === 0) throw new Error(`approveConsent: ${page.url()} offers no organization to choose`);
+  const options = await select.evaluate((el) => Array.from(el.options, (o) => [o.value, o.text]));
+  const found = options.find((o) => o.includes(organization));
+  if (found === undefined) throw new Error(`approveConsent: no organization ${organization}; the page offers ${options.map((o) => o[1]).join(', ')}`);
+  await select.selectOption(found[0]);
+}
+
+async function consent(page, authUrl, user, atCallback, organization) {
   let chosen = false;
   let landed = null;
   let reached, strayed;
@@ -638,6 +665,12 @@ async function consent(page, authUrl, user, atCallback) {
   const query = (url) => url.slice(url.indexOf('?') + 1);
   await page.goto(authUrl);
   if (landed !== null) return query(landed);
+  if ((await page.locator(`${action('sign_in')}, ${action('switch')}`).count()) > 0) {
+    await signIn(page, user, organization);
+    chosen = true;
+    const [url] = await Promise.all([back, page.locator(action('allow')).click()]);
+    return query(url);
+  }
   if ((await page.locator('button[name="user"]').count()) === 0) throw new Error(`approveConsent: ${page.url()} offers no user to choose; it is no consent page`);
   chosen = true;
   const [url] = await Promise.all([back, choose(page, user)]);
