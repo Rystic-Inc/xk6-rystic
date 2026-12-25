@@ -320,6 +320,43 @@ function said(text) {
 // (RYS-10570).
 let phase = 0;
 let trace = null;
+
+function stripQueryAndFragment(raw) {
+  if (typeof raw !== 'string' || raw === '') return '';
+  let end = raw.length;
+  const q = raw.indexOf('?');
+  if (q >= 0 && q < end) end = q;
+  const h = raw.indexOf('#');
+  if (h >= 0 && h < end) end = h;
+  return raw.slice(0, end);
+}
+
+function noteSurfaceCall(res, asked, method) {
+  if (surfaceCalls === null || res === null || typeof res !== 'object') return;
+  let rawUrl = '';
+  if (typeof asked === 'string' && asked !== '') rawUrl = asked;
+  else if (asked !== null && typeof asked === 'object' && typeof asked.url === 'string') rawUrl = asked.url;
+  else if (typeof res.request?.url === 'string' && res.request.url !== '') rawUrl = res.request.url;
+  else if (typeof res.url === 'string' && res.url !== '') rawUrl = res.url;
+  const cleanUrl = stripQueryAndFragment(rawUrl);
+  if (cleanUrl === '') return;
+  let m = String(method || res.request?.method || '').trim().toUpperCase();
+  if (m === 'DEL') m = 'DELETE';
+  if (m === '') return;
+  const status = typeof res.status === 'number' && Number.isFinite(res.status) ? Math.trunc(res.status) : 0;
+  const key = `${m}\0${cleanUrl}\0${status}`;
+  const existing = surfaceCalls.get(key);
+  if (existing) {
+    existing.count += 1;
+    return;
+  }
+  if (surfaceCalls.size >= MAX_SURFACE_CALLS) {
+    surfaceTruncated = true;
+    return;
+  }
+  surfaceCalls.set(key, { method: m, url: cleanUrl, status, count: 1 });
+}
+
 const readPrims = new Map();
 const readObjects = new WeakMap();
 const readStamps = new WeakMap();
@@ -618,6 +655,7 @@ function forget() {
 // answered files one k6/http answer: its status, headers and body, and its
 // URL when it is not the one the journey asked for (null: unknown).
 function answered(res, asked = null, method = '', sent = null) {
+  noteSurfaceCall(res, asked, method);
   if (trace?.action) {
     takeHostReads();
     const h = { action: trace.action, after: rystic.evidencePosition(), at: callSite(), method, status: res?.status };
@@ -1465,6 +1503,26 @@ function ended(report, timeout) {
   if (timeout !== null) throw timeout;
 }
 
+const MAX_SURFACE_CALLS = 500;
+let surfaceCalls = null;
+let surfaceTruncated = false;
+
+function startSurfaceCapture(privateMode) {
+  surfaceCalls = privateMode ? null : new Map();
+  surfaceTruncated = false;
+}
+
+function flushSurfaceCapture(report) {
+  if (surfaceCalls !== null && surfaceCalls.size > 0) {
+    report.surface_calls = [...surfaceCalls.values()];
+  }
+  if (surfaceTruncated) {
+    report.surface_truncated = true;
+  }
+  surfaceCalls = null;
+  surfaceTruncated = false;
+}
+
 // A captured prefix has its own read phase. A branch always has the
 // ordinary audit trace even when evidence is off. (RYS-11934)
 function startTrace(capture, absence, begin) {
@@ -1532,6 +1590,7 @@ async function enter(name) {
   if (!begin.run) return;
   const started = Date.now();
   const s = scope(name, []);
+  startSurfaceCapture(Boolean(begin.privateFailure));
   if (begin.capture === true) startTrace(true, undefined, begin.w29 ? begin : undefined);
   // failed, not error, says whether the body threw: it may throw null.
   let failed = false;
@@ -1550,6 +1609,7 @@ async function enter(name) {
   if (failed) outcome.error = begin.privateFailure ? 'Private setup values withheld' : message(error);
   if (closeTimedOut) outcome.teardown_timed_out = true;
   endTrace(outcome);
+  flushSurfaceCapture(outcome);
   const late = expired.has(error)
     ? error
     : closeTimedOut
@@ -1578,6 +1638,7 @@ async function runBranch(path) {
     if (!isObject(begin) || !hasDeadline(begin)) {
       throw malformed('branchBegin', begin, '{ timeout_ms: a positive integer or null }');
     }
+    startSurfaceCapture(Boolean(begin.privateFailure));
     startTrace(begin.capture === true, begin.absence, begin);
     verdict.trace = { assertions: trace.assertions };
     await within(() => b.fn(s.ctx), begin.timeout_ms, `branch ${path}`);
@@ -1594,6 +1655,7 @@ async function runBranch(path) {
     }
   } finally {
     endTrace(verdict);
+    flushSurfaceCapture(verdict);
     notifyClosing(path);
     try {
       const ui = await s.capturePage();
