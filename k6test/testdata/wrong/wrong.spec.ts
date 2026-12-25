@@ -24,6 +24,8 @@ branch('signed-in › pay', 'signed-in', async ({ newPage }: BranchContext) => {
   rystic.stopApp('site');
   rystic.startApp('site', { env: { SECRET: null, MODE: 'dark' } });
   rystic.startApp('site', { env: { MODE: 3 } }); // WRONG: a value is a string or null
+  rystic.scaleApp('site', 2)[0].startsWith('http://');
+  rystic.scaleApp('site', '2'); // WRONG: replicas is a number
   rystic.appLog('site', { sinceMs: Date.now() }).split('\n');
   rystic.appLog('site', { since: 0 }); // WRONG: no such option
   expect(1).toBee(2); // WRONG: no such matcher

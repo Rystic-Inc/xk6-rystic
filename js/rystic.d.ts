@@ -322,6 +322,13 @@ declare module 'k6/x/rystic' {
      */
     startApp(service: string, options?: { env: Record<string, string | null> }): void;
     /**
+     * Scales one of the app's own services to `replicas` (>= 1) concurrent
+     * containers against the shared simulators and returns each replica's
+     * reachable HTTP URL. The branch's end scales the service back to its
+     * original single container.
+     */
+    scaleApp(service: string, replicas: number): string[];
+    /**
      * What one of the app's own services wrote, its standard error among
      * its output: all its containers hold, or with `sinceMs` what they
      * wrote from that epoch millisecond on (`Date.now()` before the step).

@@ -621,15 +621,27 @@ func wholeNumber(x sobek.Value) (int64, bool) {
 }
 
 type appArgs struct {
-	Service string             `json:"service"`
-	Env     map[string]*string `json:"env,omitempty"`
-	SinceMs *int64             `json:"since_ms,omitempty"`
+	Service  string             `json:"service"`
+	Env      map[string]*string `json:"env,omitempty"`
+	SinceMs  *int64             `json:"since_ms,omitempty"`
+	Replicas *int64             `json:"replicas,omitempty"`
 }
 
 // StopApp stops one of the app's own services, as an outage of it would,
 // until startApp or the body's end starts it again. (RYS-11813)
 func (a *API) StopApp(service string) (sobek.Value, error) {
 	return a.do("stopApp", appArgs{Service: service}, 0)
+}
+
+// ScaleApp scales one of the app's own services to replicas containers
+// against the shared simulators and returns each replica's reachable URL.
+// The body's end restores the original single container. (RYS-12246)
+func (a *API) ScaleApp(service string, replicas sobek.Value) (sobek.Value, error) {
+	n, ok := wholeNumber(replicas)
+	if !ok || n < 1 {
+		return nil, errors.New("rystic.scaleApp: takes a positive whole replica count")
+	}
+	return a.do("scaleApp", appArgs{Service: service, Replicas: &n}, 0)
 }
 
 // StartApp starts one of the app's own services. options.env starts it

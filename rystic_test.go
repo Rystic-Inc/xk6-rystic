@@ -617,6 +617,9 @@ func TestAppVerbsReachTheBridge(t *testing.T) {
 		if verb == "appLog" {
 			return 200, `{"result":"POST /webhooks 401\n"}`
 		}
+		if verb == "scaleApp" {
+			return 200, `{"result":["http://127.0.0.1:19001","http://127.0.0.1:19002"]}`
+		}
 		return 200, `{"result":null}`
 	}}
 	rt := newVU(t, fb, nil)
@@ -624,17 +627,19 @@ func TestAppVerbsReachTheBridge(t *testing.T) {
 		rystic.stopApp("site");
 		rystic.startApp("site", {env: {SECRET: null, MODE: "dark"}});
 		rystic.startApp("site");
+		const urls = rystic.scaleApp("site", 2);
 		const log = rystic.appLog("site", {sinceMs: 1700000000000});
 		rystic.appLog("site");
 		const reads = rystic.takeReads();
-		[log, reads.length, reads[0].source, reads[0].value === log].join("|")`)
-	if want := "POST /webhooks 401\n|2|rystic.appLog|true"; got != want {
+		[log, urls.join(","), reads.length, reads[0].source, reads[0].value === log].join("|")`)
+	if want := "POST /webhooks 401\n|http://127.0.0.1:19001,http://127.0.0.1:19002|2|rystic.appLog|true"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 	want := []wireCall{
 		{"stopApp", `{"service":"site"}`},
 		{"startApp", `{"service":"site","env":{"MODE":"dark","SECRET":null}}`},
 		{"startApp", `{"service":"site"}`},
+		{"scaleApp", `{"service":"site","replicas":2}`},
 		{"appLog", `{"service":"site","since_ms":1700000000000}`},
 		{"appLog", `{"service":"site"}`},
 	}
@@ -660,6 +665,10 @@ func TestAppVerbsRefuseOptionsTheyCannotSend(t *testing.T) {
 		`rystic.appLog("site", {sinceMs: 1.5})`,
 		`rystic.appLog("site", {sinceMs: "now"})`,
 		`rystic.appLog("site", {since: 0})`,
+		`rystic.scaleApp("site", 0)`,
+		`rystic.scaleApp("site", -1)`,
+		`rystic.scaleApp("site", 1.5)`,
+		`rystic.scaleApp("site", "2")`,
 	} {
 		fb := &fakeBridge{answer: func(string) (int, string) { return 200, `{"result":null}` }}
 		rt := newVU(t, fb, nil)
