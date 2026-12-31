@@ -2,6 +2,11 @@ package shortcuts
 
 import (
 	"encoding/base64"
+	"io"
+	"maps"
+	"mime"
+	"mime/multipart"
+	netmail "net/mail"
 	"strings"
 	"testing"
 
@@ -60,7 +65,12 @@ func load(t *testing.T) *sobek.Runtime {
 	t.Helper()
 	rt := sobek.New()
 	enc := rt.NewObject()
-	_ = enc.Set("b64encode", func(s, kind string) string { return codec(t, kind).EncodeToString([]byte(s)) })
+	_ = enc.Set("b64encode", func(v sobek.Value, kind string) string {
+		if ab, ok := v.Export().(sobek.ArrayBuffer); ok {
+			return codec(t, kind).EncodeToString(ab.Bytes())
+		}
+		return codec(t, kind).EncodeToString([]byte(v.String()))
+	})
 	_ = enc.Set("b64decode", func(s, kind, format string) string {
 		b, err := codec(t, kind).DecodeString(s)
 		if err != nil {
@@ -313,6 +323,19 @@ const mail = `
 const rawOf = (head, body = 'hi') => b64(head.join('\r\n') + '\r\n\r\n' + body);
 `
 
+// filed has each deliverMail's insert run at once and file the message it
+// wrote, with the payload payloadOf renders from its raw, none by default.
+const filed = diffOf + `
+const injected = () => { const arms = calls('arm').filter((a) => a[1] === 'inject'); return arms[arms.length - 1][2].events[0]; };
+callLog = (q) => ({ calls: q.tail === 0 ? [] : [{ event: injected().id, status: 200 }], seq: 0, epoch: 1 });
+let payloadOf = () => undefined;
+diffs = () => {
+  const raw = injected().call.body.raw, payload = payloadOf(raw);
+  return diffOf(entry('state_message', 'm1', { id: 'm1', threadId: 't1', raw, ...(payload === undefined ? {} : { payload }) }));
+};
+const gmailPayload = (raw, parts) => ({ partId: '', mimeType: 'multipart/mixed', filename: '', headers: [{ name: 'Message-ID', value: lib.headers({ raw }, 'message-id')[0] }], body: { size: 0 }, ...(parts === undefined ? {} : { parts }) });
+`
+
 func TestMailShortcuts(t *testing.T) {
 	run(t, map[string]string{
 		"deliverMail inserts the mail and finds it": diffOf + mail + `
@@ -377,6 +400,65 @@ func TestMailShortcuts(t *testing.T) {
 			callLog = (q) => ({ calls: q.tail === 0 ? [] : [{ event: calls('arm')[0][2].events[0].id, status: 200 }], seq: 0, epoch: 1 });
 			diffs = [diffOf()];
 			throws(() => lib.deliverMail({ from: 'a@b.example', to: 'c@d.example', subject: 's', text: 't' }), /the insert answered 200 but gmail holds no message with Message-ID/, 'deliverMail');`,
+		"deliverMail writes a mail without attachments as one text part": filed + `
+			Math.random = () => 0;
+			const got = lib.deliverMail({ from: 'a@b.example', to: 'c@d.example', subject: 's', text: 'Hi\nthere' });
+			const raw = fakeEncoding.b64decode(injected().call.body.raw, 'rawurl', 's');
+			eq(raw, 'From: a@b.example\r\nTo: c@d.example\r\nSubject: s\r\nMessage-ID: <000000000000000000000000@b.example>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGkNCnRoZXJl', 'the raw');
+			eq(got.attachments, [], 'no attachments');`,
+		"deliverMail names the payload it needs to read attachment ids": filed + `
+			throws(() => lib.deliverMail({ from: 'a@b.example', to: 'c@d.example', subject: 's', text: 't', attachments: [{ name: 'a.txt', type: 'text/plain', data: 'a' }] }), /gmail shows no payload for the message it filed/, 'no payload');
+			eq(calls('off'), [['gmail', 'inject']], 'the inject turned off');`,
+		"deliverMail refuses a payload whose parts are not the attachments it wrote": filed + `
+			const mail = { from: 'a@b.example', to: 'c@d.example', subject: 's', text: 't', attachments: [{ name: 'a.txt', type: 'text/plain', data: 'a' }] };
+			const text = { partId: '0', mimeType: 'text/plain', filename: '', body: { size: 1, data: 'dA' } };
+			for (const [what, parts] of [
+				['too few parts', [text]],
+				['another name', [text, { partId: '1', mimeType: 'text/plain', filename: 'b.txt', body: { attachmentId: 'A', size: 1 } }]],
+				['no attachmentId', [text, { partId: '1', mimeType: 'text/plain', filename: 'a.txt', body: { size: 1, data: 'YQ' } }]],
+				['no partId', [text, { mimeType: 'text/plain', filename: 'a.txt', body: { attachmentId: 'A', size: 1 } }]],
+				['no parts', undefined],
+			]) {
+				payloadOf = (raw) => gmailPayload(raw, parts);
+				throws(() => lib.deliverMail(mail), /gmail filed attachment 1 \(a\.txt\) as /, what);
+			}`,
+		"deliverMail refuses an attachment it cannot write": `
+			callLog = () => { throw new Error('it delivered'); };
+			const mail = (a) => ({ from: 'a@b.example', to: 'c@d.example', subject: 's', text: 't', attachments: a });
+			const ok = { name: 'a.txt', type: 'text/plain', data: 'a' };
+			for (const [what, attachments, says] of [
+				['not a list', ok, /attachments must be a list/],
+				['null', null, /attachments must be a list/],
+				['not an object', ['a.txt'], /attachment 1: options must be an object/],
+				['an unknown key', [{ ...ok, size: 1 }], /attachment 1: takes name, type, data, disposition, id, not size/],
+				['no name', [{ ...ok, name: undefined }], /attachment 1's name must be/],
+				['an empty name', [{ ...ok, name: '' }], /attachment 1's name must be/],
+				['a quote in the name', [{ ...ok, name: 'a".txt' }], /attachment 1's name must be/],
+				['a backslash in the name', [{ ...ok, name: 'a\\' }], /attachment 1's name must be/],
+				['a line break in the name', [{ ...ok, name: 'a\r\nBcc: x' }], /attachment 1's name must be/],
+				['a tab in the name', [{ ...ok, name: 'a\tb' }], /attachment 1's name must be/],
+				['an encoded word as the name', [{ ...ok, name: '=?utf-8?q?a?=' }], /attachment 1's name must be/],
+				['an encoded word in the name', [{ ...ok, name: 'x =?utf-8?B?YWJj?=.txt' }], /attachment 1's name must be/],
+				['a lone high surrogate in the name', [{ ...ok, name: 'a\uD800' }], /attachment 1's name must be/],
+				['a lone low surrogate in the name', [{ ...ok, name: '\uDC00a' }], /attachment 1's name must be/],
+				['no type', [{ ...ok, type: undefined }], /attachment 1's type must be a MIME type/],
+				['a type with no subtype', [{ ...ok, type: 'text' }], /attachment 1's type must be a MIME type/],
+				['a type with parameters', [{ ...ok, type: 'text/plain; charset=utf-8' }], /attachment 1's type must be a MIME type/],
+				['a type with a space', [{ ...ok, type: 'text/ plain' }], /attachment 1's type must be a MIME type/],
+				['a multipart type', [{ ...ok, type: 'multipart/mixed' }], /attachment 1's type cannot be multipart/],
+				['data of a number', [{ ...ok, data: 1 }], /attachment 1's data must be a string or an ArrayBuffer/],
+				['data of a typed array', [{ ...ok, data: new Uint8Array(2) }], /attachment 1's data must be a string or an ArrayBuffer/],
+				['no data', [{ ...ok, data: undefined }], /attachment 1's data must be a string or an ArrayBuffer/],
+				['another disposition', [{ ...ok, disposition: 'form-data' }], /attachment 1's disposition must be attachment or inline/],
+				['a null disposition', [{ ...ok, disposition: null }], /attachment 1's disposition must be attachment or inline/],
+				['an id on an attachment', [{ ...ok, id: '<a@b>' }], /attachment 1's id is a Content-ID for an inline part/],
+				['an id with no brackets', [{ ...ok, disposition: 'inline', id: 'a@b' }], /attachment 1's id must be a Content-ID/],
+				['an id with no at', [{ ...ok, disposition: 'inline', id: '<ab>' }], /attachment 1's id must be a Content-ID/],
+				['an id with a space', [{ ...ok, disposition: 'inline', id: '<a b@c>' }], /attachment 1's id must be a Content-ID/],
+				['an id with a line break', [{ ...ok, disposition: 'inline', id: '<a@b>\r\nBcc: x' }], /attachment 1's id must be a Content-ID/],
+				['the second of two', [ok, { ...ok, type: 'x' }], /attachment 2's type/],
+			]) throws(() => lib.deliverMail(mail(attachments)), says, what);
+			eq([calls('arm'), calls('armed'), calls('calls')], [[], [], []], 'nothing armed or read');`,
 		"deliverMail refuses a mail it cannot write": `
 			throws(() => lib.deliverMail({ from: 'a@b.example', to: 'c@d.example', subject: 'two\r\nBcc: x', text: 't' }), /subject/, 'a header break');
 			throws(() => lib.deliverMail({ from: 'a', to: 'c@d.example', subject: 's', text: 't' }), /from/, 'no address');
@@ -614,5 +696,96 @@ func TestShortcutsJSCompiles(t *testing.T) {
 	}
 	if got, want := strings.Join(m.Imports(), ","), "k6,k6/encoding,k6/http,k6/x/rystic,k6/x/rystic/tree"; got != want {
 		t.Errorf("shortcuts.js imports %v, want %s", got, want)
+	}
+}
+
+// deliverMail with attachments writes multipart/mixed: the text part as a mail
+// without them has it, then each attachment base64 in 76-column lines, under a
+// boundary no part holds; it returns each attachment's ids as Gmail filed them.
+func TestDeliverMailWritesItsAttachments(t *testing.T) {
+	type part struct {
+		head map[string]string
+		body string
+	}
+	pdf := make([]byte, 100)
+	for i := range pdf {
+		pdf[i] = byte(i * 7)
+	}
+	for name, tc := range map[string]struct {
+		random, attachments string
+		want                []part
+	}{
+		"a file and an inline image": {
+			random:      "Math.random",
+			attachments: `[{ name: 'quote.pdf', type: 'application/pdf', data: new Uint8Array([...Array(100).keys()].map((i) => (i * 7) & 255)).buffer }, { name: 'Ann’s logo.png', type: 'image/png', data: 'x'.repeat(80), disposition: 'inline', id: '<logo@client.example>' }, { name: 'empty.txt', type: 'text/plain', data: '' }]`,
+			want: []part{
+				{map[string]string{"Content-Type": `application/pdf; name="quote.pdf"`, "Content-Disposition": `attachment; filename="quote.pdf"`, "Content-Transfer-Encoding": "base64"}, string(pdf)},
+				{map[string]string{"Content-Type": `image/png; name="Ann’s logo.png"`, "Content-Disposition": `inline; filename="Ann’s logo.png"`, "Content-Id": "<logo@client.example>", "Content-Transfer-Encoding": "base64"}, strings.Repeat("x", 80)},
+				{map[string]string{"Content-Type": `text/plain; name="empty.txt"`, "Content-Disposition": `attachment; filename="empty.txt"`, "Content-Transfer-Encoding": "base64"}, ""},
+			},
+		},
+		"a name holding the boundary first drawn": {
+			random:      "() => 0",
+			attachments: `[{ name: 'rystic-00000000000000000000000000000000.txt', type: 'text/plain', data: 'a' }]`,
+			want: []part{
+				{map[string]string{"Content-Type": `text/plain; name="rystic-00000000000000000000000000000000.txt"`, "Content-Disposition": `attachment; filename="rystic-00000000000000000000000000000000.txt"`, "Content-Transfer-Encoding": "base64"}, "a"},
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rt := load(t)
+			v, err := rt.RunString(filed + `
+				Math.random = ` + tc.random + `;
+				const attachments = ` + tc.attachments + `;
+				payloadOf = (raw) => gmailPayload(raw, [{ partId: '0', mimeType: 'text/plain', filename: '', body: { size: 9 } }, ...attachments.map((a, i) => ({ partId: String(i + 1), mimeType: a.type, filename: a.name, body: { attachmentId: 'att' + i, size: 1 } }))]);
+				const got = lib.deliverMail({ from: 'Ann <ann@client.example>', to: 'nick@example.com', subject: 'Quote', text: 'Hi\nthere', attachments });
+				eq(got.attachments, attachments.map((a, i) => ({ name: a.name, partId: String(i + 1), attachmentId: 'att' + i })), 'the ids Gmail filed');
+				eq(calls('off'), [['gmail', 'inject']], 'the inject turned off');
+				fakeEncoding.b64decode(injected().call.body.raw, 'rawurl', 's');`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := netmail.ReadMessage(strings.NewReader(v.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			media, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+			if err != nil || media != "multipart/mixed" || params["boundary"] == "" || msg.Header.Get("Content-Transfer-Encoding") != "" || msg.Header.Get("MIME-Version") != "1.0" {
+				t.Fatalf("head = %v (%v), want multipart/mixed with a boundary, MIME-Version 1.0 and no transfer encoding", msg.Header, err)
+			}
+			raw := v.String()
+			if n := strings.Count(raw, params["boundary"]); n != len(tc.want)+3 {
+				t.Errorf("the boundary %q shows %d times, want only in the head and its %d delimiters", params["boundary"], n, len(tc.want)+2)
+			}
+			r := multipart.NewReader(msg.Body, params["boundary"])
+			text := part{map[string]string{"Content-Type": "text/plain; charset=utf-8", "Content-Transfer-Encoding": "base64"}, "Hi\r\nthere"}
+			for i, want := range append([]part{text}, tc.want...) {
+				p, err := r.NextRawPart()
+				if err != nil {
+					t.Fatalf("part %d: %v", i, err)
+				}
+				got := map[string]string{}
+				for k := range p.Header {
+					got[k] = p.Header.Get(k)
+				}
+				if !maps.Equal(got, want.head) {
+					t.Errorf("part %d's head = %v, want %v", i, got, want.head)
+				}
+				b, _ := io.ReadAll(p)
+				lines := strings.Split(strings.TrimSuffix(string(b), "\r\n"), "\r\n")
+				for j, l := range lines {
+					if len(l) > 76 || (j < len(lines)-1 && len(l) != 76) {
+						t.Errorf("part %d's line %d is %d columns, want 76 but the last", i, j, len(l))
+					}
+				}
+				body, err := base64.StdEncoding.DecodeString(strings.Join(lines, ""))
+				if err != nil || string(body) != want.body {
+					t.Errorf("part %d's body = %q (%v), want %q", i, body, err, want.body)
+				}
+			}
+			if _, err := r.NextRawPart(); err != io.EOF {
+				t.Errorf("past the last part: %v, want the closing boundary", err)
+			}
+		})
 	}
 }

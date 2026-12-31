@@ -594,12 +594,27 @@ declare module 'k6/x/rystic/shortcuts' {
   /** One record by key as the diff left it, or undefined; a key two owners changed needs `owner`, null for none. */
   export function record<R = Record<string, any>>(diff: DiffResult, family: string, key: string, owner?: string | null): R | undefined;
 
+  export interface MailAttachment {
+    /** The filename: one line with no `"` or `\`. */
+    name: string;
+    /** A MIME type with no parameters, such as application/pdf; not multipart. */
+    type: string;
+    /** The bytes; a string sends its UTF-8 bytes. */
+    data: string | ArrayBuffer;
+    /** Default: attachment. */
+    disposition?: 'attachment' | 'inline';
+    /** An inline part's Content-ID, such as `<logo@example.com>`. */
+    id?: string;
+  }
+
   export interface Mail {
     from: string;
     to: string;
     cc?: string;
     subject: string;
     text: string;
+    /** Parts after the text, which make the mail multipart/mixed. */
+    attachments?: MailAttachment[];
     /** The mailbox's caller, as the simulator's seed names it. */
     user?: string;
     /** More header lines, such as In-Reply-To and References; not one deliverMail writes. */
@@ -611,8 +626,16 @@ declare module 'k6/x/rystic/shortcuts' {
     simulator?: string;
   }
 
+  export interface DeliveredMail {
+    id: string;
+    threadId: string;
+    messageId: string;
+    /** Each attachment as Gmail filed it, in the order given; empty without any. */
+    attachments: { name: string; partId: string; attachmentId: string }[];
+  }
+
   /** Delivers a mail from outside to a Gmail mailbox and returns it once the simulator holds it, or throws the status of a refused insert. */
-  export function deliverMail(mail: Mail): { id: string; threadId: string; messageId: string };
+  export function deliverMail(mail: Mail): DeliveredMail;
   /** The values of a mail message's header, any case. */
   export function headers(message: Record<string, any>, name: string): string[];
   /** The sent Gmail messages the diff added or changed on a thread whose To names the one address `to` names, any case. */

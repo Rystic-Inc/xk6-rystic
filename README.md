@@ -290,12 +290,21 @@ calls anything.
   or for a function literally named `tool_search`.
   `disarm(sim)`, or `disarm()` for every simulator, turns the script off
   before the branch ends.
-- **Mail**: `deliverMail({ from, to, subject, text, user, cc, headers,
-  threadId, labels })` files a mail from outside in a Gmail mailbox as
+- **Mail**: `deliverMail({ from, to, subject, text, attachments, user, cc,
+  headers, threadId, labels })` files a mail from outside in a Gmail mailbox as
   Gmail's `messages.insert` does (labeled `INBOX` and `UNREAD` by default),
   waits until the simulator has run the insert, reading its call log every
   500 ms, and returns its `id`, `threadId` and `messageId` from the diff
-  since a mark it moves, `deliver-mail`. An insert the simulator refused,
+  since a mark it moves, `deliver-mail`, with each attachment's `name`,
+  `partId` and `attachmentId` as the message's `payload` there names them.
+  An attachment gives a `name` (one line with no `"` or `\`), a MIME `type`
+  with no parameters, its `data` as a string (its UTF-8 bytes) or an
+  `ArrayBuffer`, a `disposition` (`attachment`, the default, or `inline`)
+  and, inline, an `id` Content-ID such as `<logo@example.com>`. With any,
+  the mail is `multipart/mixed`, its text first, each part base64 in
+  76-column lines; without, it is the one text part. A Gmail simulator
+  whose diff shows no `payload` names no attachment ids, so deliverMail
+  throws once such a mail is filed. An insert the simulator refused,
   such as one with a label the mailbox lacks, throws its status, and the
   branch's deadline ends a mail the simulator never runs. `user` names the
   mailbox's caller, and `headers` such as `In-Reply-To` thread it; a header
@@ -307,8 +316,9 @@ calls anything.
   insert replaces it, and deliverMail throws, naming it, once its insert is
   off: a stack that delivers mail loads no inject schedule at boot.
   `headers(message, name)`
-  reads a message's header values from its rendered `payload.headers`, or
-  else its `raw`; a value it decodes from `raw` is no read of its own, so
+  reads a message's header values from its rendered `payload.headers`,
+  encoded words decoded as `messages.get` serves them, or else from its
+  `raw` as written; a value it decodes from `raw` is no read of its own, so
   pick records with it and assert on the records. `sentTo(diff, threadId,
   to)` picks a thread's sent messages whose `To` names the one address
   `to` names, itself and in any case, and `draftsOn(diff, threadIds)` a

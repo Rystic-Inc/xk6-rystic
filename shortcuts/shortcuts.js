@@ -354,17 +354,81 @@ function hex(bytes) {
 // MAIL_HEADERS are the header lines deliverMail writes itself.
 const MAIL_HEADERS = ['From', 'To', 'Cc', 'Subject', 'Message-ID', 'MIME-Version', 'Content-Type', 'Content-Transfer-Encoding'];
 
+// MIME_TYPE is a type/subtype of RFC 2045's tokens, with no parameters.
+const MIME_TYPE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+\/[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+// base64Lines is data's base64 in lines of 76 columns, RFC 2045's longest.
+const base64Lines = (data) => encoding.b64encode(data, 'std').match(/.{1,76}/g) ?? [];
+
+// wellFormed says a string holds no unpaired surrogate, which UTF-8 cannot
+// carry and a reader gets back as U+FFFD.
+function wellFormed(text) {
+  try {
+    encodeURIComponent(text);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+// attached is each attachment's name and MIME part lines: its type with the
+// name, its disposition with the filename, its Content-ID when inline, then
+// its bytes in base64. A name is one line a reader takes back as written: no
+// quote, backslash, control character or RFC 2047 encoded word.
+function attached(list) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list)) throw new TypeError(`deliverMail: attachments must be a list, got ${show(list)}`);
+  return list.map((a, i) => {
+    const what = `deliverMail: attachment ${i + 1}`;
+    takes(what, a, ['name', 'type', 'data', 'disposition', 'id']);
+    if (typeof a.name !== 'string' || !/^[^"\\\x00-\x1f\x7f]+$/.test(a.name) || /=\?.*\?=/.test(a.name) || !wellFormed(a.name)) throw new TypeError(`${what}'s name must be one line of text with no ", \\ or =?…?= encoded word, got ${show(a.name)}`);
+    if (typeof a.type !== 'string' || !MIME_TYPE.test(a.type)) throw new TypeError(`${what}'s type must be a MIME type such as application/pdf, got ${show(a.type)}`);
+    if (/^multipart\//i.test(a.type)) throw new TypeError(`${what}'s type cannot be multipart, which has no base64 body, got ${show(a.type)}`);
+    if (typeof a.data !== 'string' && !(a.data instanceof ArrayBuffer)) throw new TypeError(`${what}'s data must be a string or an ArrayBuffer, got ${show(a.data)}`);
+    const disposition = a.disposition === undefined ? 'attachment' : a.disposition;
+    if (disposition !== 'attachment' && disposition !== 'inline') throw new TypeError(`${what}'s disposition must be attachment or inline, got ${show(a.disposition)}`);
+    if (a.id !== undefined && disposition !== 'inline') throw new TypeError(`${what}'s id is a Content-ID for an inline part; give it disposition inline`);
+    if (a.id !== undefined && (typeof a.id !== 'string' || !/^<[\x21-\x3b\x3d\x3f-\x7e]+@[\x21-\x3b\x3d\x3f-\x7e]+>$/.test(a.id) || a.id.split('@').length !== 2)) throw new TypeError(`${what}'s id must be a Content-ID such as <logo@example.com>, got ${show(a.id)}`);
+    const head = [`Content-Type: ${a.type}; name="${a.name}"`, `Content-Disposition: ${disposition}; filename="${a.name}"`, ...(a.id === undefined ? [] : [`Content-ID: ${a.id}`])];
+    return { name: a.name, lines: [...head, 'Content-Transfer-Encoding: base64', '', ...base64Lines(a.data)] };
+  });
+}
+
+// multipart is the Content-Type line and body of a multipart/mixed holding
+// parts, under a boundary none of them holds. (RFC 2046)
+function multipart(parts) {
+  const drawn = hex(16);
+  let boundary = `rystic-${drawn}`;
+  for (let n = 1; parts.some((p) => p.some((line) => line.includes(boundary))); n++) boundary = `rystic-${drawn}-${n}`;
+  // An empty body keeps a line, so the delimiter has its own CRLF.
+  const body = parts.flatMap((p) => [`--${boundary}`, ...p, ...(p[p.length - 1] === '' ? [''] : [])]);
+  return [`Content-Type: multipart/mixed; boundary="${boundary}"`, '', ...body, `--${boundary}--`];
+}
+
+// filedAs is each attachment's partId and attachmentId as the filed
+// message's payload names them: its parts after the text, in order.
+function filedAs(simulator, found, files) {
+  if (files.length === 0) return [];
+  if (found.payload === undefined || found.payload === null) throw new Error(`deliverMail: ${simulator} shows no payload for the message it filed, so it names no attachment ids; a newer Gmail simulator shows it`);
+  return files.map((f, i) => {
+    const part = Array.isArray(found.payload.parts) ? found.payload.parts[i + 1] : undefined;
+    const ids = part?.filename === f.name && typeof part.partId === 'string' && part.partId !== '' && typeof part.body?.attachmentId === 'string' && part.body.attachmentId !== '';
+    if (!ids) throw new Error(`deliverMail: ${simulator} filed attachment ${i + 1} (${f.name}) as ${show(part)}, not a part of that name with a partId and an attachmentId`);
+    return { name: f.name, partId: part.partId, attachmentId: part.body.attachmentId };
+  });
+}
+
 /**
- * Delivers a mail from outside to a Gmail mailbox, as Gmail's
- * messages.insert files it (INBOX and UNREAD unless `labels`), and returns
- * its `id`, `threadId` and `messageId` once the simulator holds it, or
- * throws the status of an insert it refused. `user` names the caller,
- * `threadId` and `headers` (In-Reply-To) thread it. The simulator's inject
+ * Delivers a mail from outside to a Gmail mailbox, as messages.insert files
+ * it (INBOX and UNREAD unless `labels`), and returns its `id`, `threadId`,
+ * `messageId` and each attachment's `partId` and `attachmentId` once the
+ * simulator holds it, or throws the status of a refused insert. `user` names
+ * the caller; `threadId` and `headers` (In-Reply-To) thread it. The inject
  * control carries the insert: a schedule a journey armed is refused, one
  * loaded at boot is replaced and named once the insert is off.
  */
 export function deliverMail(mail) {
-  takes('deliverMail', mail, ['from', 'to', 'cc', 'subject', 'text', 'user', 'headers', 'threadId', 'labels', 'simulator']);
+  takes('deliverMail', mail, ['from', 'to', 'cc', 'subject', 'text', 'attachments', 'user', 'headers', 'threadId', 'labels', 'simulator']);
   const simulator = mail.simulator ?? GMAIL.simulator;
   const domain = /@([^\s@<>]+)>?\s*$/.exec(typeof mail.from === 'string' ? mail.from : '');
   if (domain === null) throw new TypeError(`deliverMail: from must be an address, got ${show(mail.from)}`);
@@ -378,8 +442,10 @@ export function deliverMail(mail) {
     if (typeof v !== 'string' || /[\r\n]/.test(v)) throw new TypeError(`deliverMail: ${k.toLowerCase()} must be one line of text, got ${show(v)}`);
   }
   if (typeof mail.text !== 'string') throw new TypeError(`deliverMail: text must be a string, got ${show(mail.text)}`);
-  const body = encoding.b64encode(mail.text.replace(/\r?\n/g, '\r\n'), 'std').match(/.{1,76}/g) ?? [];
-  const raw = [...Object.entries(head).map(([k, v]) => `${k}: ${v}`), 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', ...body].join('\r\n');
+  const files = attached(mail.attachments);
+  const text = ['Content-Type: text/plain; charset=utf-8', 'Content-Transfer-Encoding: base64', '', ...base64Lines(mail.text.replace(/\r?\n/g, '\r\n'))];
+  const content = files.length === 0 ? text : multipart([text, ...files.map((f) => f.lines)]);
+  const raw = [...Object.entries(head).map(([k, v]) => `${k}: ${v}`), 'MIME-Version: 1.0', ...content].join('\r\n');
   const insert = { labelIds: mail.labels ?? GMAIL.inbox, raw: encoding.b64encode(raw, 'rawurl'), ...(mail.threadId === undefined ? {} : { threadId: mail.threadId }) };
   const event = { id: `mail-${hex(6)}`, at: '+0s', call: { method: 'POST', path: GMAIL.insert, body: insert }, ...(mail.user === undefined ? {} : { as: mail.user }) };
   if (rystic.armed(simulator).some((c) => c.control === 'inject')) throw new Error(`deliverMail: ${simulator} has an inject schedule armed, which the delivery would replace; turn it off first`);
@@ -397,7 +463,7 @@ export function deliverMail(mail) {
     const found = changed(rystic.diff(simulator, 'deliver-mail'), GMAIL.message).find((m) => headers(m, 'message-id').includes(messageId));
     if (found === undefined) throw new Error(`deliverMail: the insert answered ${call.status} but ${simulator} holds no message with Message-ID ${messageId}`);
     for (const k of ['id', 'threadId']) if (typeof found[k] !== 'string' || found[k] === '') throw new Error(`deliverMail: the message ${simulator} filed has no ${k}: ${show(found)}`);
-    return { id: found.id, threadId: found.threadId, messageId };
+    return { id: found.id, threadId: found.threadId, messageId, attachments: filedAs(simulator, found, files) };
   } finally {
     rystic.off(simulator, 'inject');
     // Off leaves inject armed only when boot loaded a schedule, which armed
