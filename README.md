@@ -548,21 +548,13 @@ Results the runner reads from a simulator keep the simulator's own shape, which
 
 ```sh
 go test ./...                                   # the extension, the SSE client, the license boundary
-npm ci                                          # TypeScript, k6's types, and the installer of Chromium's libraries
-K6_RYSTIC_BIN=$PWD/bin/k6-rystic go test ./k6test  # journeys on the built binary, and the types
+npm ci                                          # TypeScript and k6's types
+go test ./k6test                                # the types
 ```
 
-`k6test` runs journeys on `k6-rystic` against a fake runner that keeps the
-bridge's contract and a fake app with a barrier, an event stream, browser
-pages and a consent page: the dry run, the queue across a worker that stops and a fresh one,
-nested branch points, `expect` halting a branch and judging every shape,
-browser contexts closed on failure and timeout, deadlines a synchronous call
-outlives, malformed answers from the runner, one virtual user holding a
-call at a barrier while it reads a stream and drives a browser, a routed page
-closing with its body, and the shortcuts reaching the bridge as the verbs they
-stand for. It needs Chrome or Chromium where k6 finds
-it, or at `K6_BROWSER_EXECUTABLE_PATH`; CI uses the headless shell a verifier release ships
-(`ingest/cmd/release/verifier-chromium.json`), and runs it headless without its
-sandbox, which needs user namespaces a machine's AppArmor may deny. Without `K6_RYSTIC_BIN` or `npm ci` its
-tests skip, unless `RYSTIC_REQUIRE_K6=1` or `RYSTIC_REQUIRE_TSC=1` makes the
-missing piece a failure.
+`k6test` typechecks the journeys of `k6test/testdata` against `rystic.d.ts`,
+and holds each line a wrong journey marks to a type error. Without `npm ci` it
+skips, unless `RYSTIC_REQUIRE_TSC=1` makes that a failure. Rystic runs the same
+journeys on the built `k6-rystic` in its own Shipyard verify, against a runner
+that keeps the bridge's contract and an app with a barrier, an event stream and
+browser pages.

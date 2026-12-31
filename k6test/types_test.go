@@ -1,3 +1,5 @@
+// Package k6test typechecks the journeys under testdata against rystic.d.ts.
+// Rystic's own Shipyard journeys run them on the built k6-rystic. (RYS-12363)
 package k6test
 
 import (

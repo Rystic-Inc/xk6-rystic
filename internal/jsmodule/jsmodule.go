@@ -9,8 +9,8 @@
 // require resolves from the frame that calls it, and a frame k6 did not load
 // panics its resolver; k6 resolves the name file:///- (its stdin script) from
 // the working folder, so the one function that calls require is compiled
-// under that name. A k6 upgrade that changes this fails k6test's journeys,
-// which import these modules (RYS-11465).
+// under that name. A k6 upgrade that changes this fails the journeys
+// of k6test/testdata, which import these modules (RYS-11465).
 package jsmodule
 
 import (
