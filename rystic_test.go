@@ -716,3 +716,38 @@ func TestBranchStreamReportIsNative(t *testing.T) {
 		t.Fatal("report not bound to the native window")
 	}
 }
+
+func TestActorVerbs(t *testing.T) {
+	fb := &fakeBridge{answer: func(verb string) (int, string) {
+		switch verb {
+		case "session":
+			return 200, `{"result":"tok_alice"}`
+		case "checkout":
+			return 200, `{"result":"http://app.test/done"}`
+		case "portal":
+			return 200, `{"result":"http://app.test/billing"}`
+		case "inbox":
+			return 200, `{"result":[{"id":"em_1","subject":"Welcome"}]}`
+		default:
+			return 404, `{"error":"unexpected verb"}`
+		}
+	}}
+	rt := newVU(t, fb, nil)
+	got := run(t, rt, `
+		rystic.takeReads();
+		const tok = rystic.session('clerk', 'alice@example.com', { signUp: true, emailedCode: true });
+		const co = rystic.checkout('stripe', 'cs_123', 'alice@example.com');
+		const po = rystic.portal('stripe', 'http://billing/1', 'cancel');
+		const msgs = rystic.inbox('resend', 'alice@example.com');
+		const reads = rystic.takeReads();
+		[tok, co, po, msgs.length, msgs[0].subject, reads.map((r) => r.source).join(','), typeof rystic.stampOf(msgs)].join('|')
+	`)
+	want := "tok_alice|http://app.test/done|http://app.test/billing|1|Welcome|rystic.session,rystic.checkout,rystic.portal,rystic.inbox|string"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	took := fb.took()
+	if len(took) != 4 || took[0].Verb != "session" || !strings.Contains(took[0].Args, `"sign_up":true`) || !strings.Contains(took[0].Args, `"emailed_code":true`) {
+		t.Fatalf("unexpected bridge calls: %+v", took)
+	}
+}

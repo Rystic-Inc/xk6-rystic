@@ -57,6 +57,9 @@ type bridgeError struct {
 }
 
 func (e *bridgeError) Error() string {
+	if e.Status == http.StatusUpgradeRequired {
+		return fmt.Sprintf("rystic.%s: %s", e.Verb, e.Message)
+	}
 	return fmt.Sprintf("rystic.%s: %s (bridge answered %d)", e.Verb, e.Message, e.Status)
 }
 

@@ -742,3 +742,73 @@ async function consent(page, authUrl, user, atCallback, organization) {
   const [url] = await Promise.all([back, choose(page, user)]);
   return query(url);
 }
+
+/**
+ * Signs `user` in (or up) on an auth simulator (such as Clerk) and returns the
+ * session token the app accepts, matching `rystic compose session`.
+ */
+export function session(simulator, user, options) {
+  need(simulator, 'session: simulator');
+  need(user, 'session: user');
+  if (options === undefined) return rystic.session(simulator, user);
+  takes('session', options, ['signUp', 'password', 'code', 'emailedCode', 'realLifetime']);
+  const out = {};
+  if (options.signUp !== undefined) {
+    if (typeof options.signUp !== 'boolean') throw new TypeError(`session: signUp must be a boolean, got ${show(options.signUp)}`);
+    out.signUp = options.signUp;
+  }
+  if (options.password !== undefined) {
+    if (typeof options.password !== 'string') throw new TypeError(`session: password must be a string, got ${show(options.password)}`);
+    out.password = options.password;
+  }
+  if (options.code !== undefined) {
+    if (typeof options.code !== 'string') throw new TypeError(`session: code must be a string, got ${show(options.code)}`);
+    out.code = options.code;
+  }
+  if (options.emailedCode !== undefined) {
+    if (typeof options.emailedCode !== 'boolean') throw new TypeError(`session: emailedCode must be a boolean, got ${show(options.emailedCode)}`);
+    out.emailedCode = options.emailedCode;
+  }
+  if (options.realLifetime !== undefined) {
+    if (typeof options.realLifetime !== 'boolean') throw new TypeError(`session: realLifetime must be a boolean, got ${show(options.realLifetime)}`);
+    out.realLifetime = options.realLifetime;
+  }
+  if (out.code !== undefined && out.code !== '' && out.emailedCode) {
+    throw new TypeError('session: give code or emailedCode, not both');
+  }
+  return rystic.session(simulator, user, out);
+}
+
+/**
+ * Pays a checkout session (`sessionRef` — its id, checkout URL, or client
+ * secret) on a payments simulator (such as Stripe) as `email` and returns the
+ * redirect Location URL, matching `rystic compose checkout`.
+ */
+export function checkout(simulator, sessionRef, email) {
+  need(simulator, 'checkout: simulator');
+  need(sessionRef, 'checkout: session');
+  need(email, 'checkout: email');
+  return rystic.checkout(simulator, sessionRef, email);
+}
+
+/**
+ * Takes `action` on a customer billing portal URL (`portalUrl`) on a payments
+ * simulator (such as Stripe) and returns the redirect Location URL, matching
+ * `rystic compose portal`.
+ */
+export function portal(simulator, portalUrl, action) {
+  need(simulator, 'portal: simulator');
+  need(portalUrl, 'portal: portalUrl');
+  need(action, 'portal: action');
+  return rystic.portal(simulator, portalUrl, action);
+}
+
+/**
+ * Lists every email message delivered to `address` on a mail simulator (such
+ * as Resend), matching `rystic compose inbox`.
+ */
+export function inbox(simulator, address) {
+  need(simulator, 'inbox: simulator');
+  need(address, 'inbox: address');
+  return rystic.inbox(simulator, address);
+}

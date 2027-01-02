@@ -142,6 +142,32 @@ declare module 'k6/x/rystic' {
     deliveries: Array<{ seq: number; endpoint?: string; status: string; http_status?: number; reason?: string; body: string }>;
   }
 
+  /** Options for `rystic.session()` / `session()`, matching `rystic compose session`. */
+  export interface SessionOptions {
+    /** Sign up a new user instead of signing in an existing one (`--sign-up`). */
+    signUp?: boolean;
+    /** Password for password sign-in (`--password`). */
+    password?: string;
+    /** Verification code (`--code`). Mutually exclusive with `emailedCode`. */
+    code?: string;
+    /** Use the simulator's fixed emailed verification code (`--emailed-code`). */
+    emailedCode?: boolean;
+    /** Issue a token with the real service lifetime instead of a lasting test token (`--real-lifetime`). */
+    realLifetime?: boolean;
+  }
+
+  /** One delivered email returned by `rystic.inbox()` / `inbox()`. */
+  export interface InboxMessage {
+    id?: string;
+    from?: string;
+    to?: string | string[];
+    subject?: string;
+    html?: string;
+    text?: string;
+    created_at?: string;
+    [key: string]: unknown;
+  }
+
   /**
    * How the stack's receiver answers: `body` gives each status a body, a
    * string as text and any other value as JSON; `headers` sets response
@@ -268,8 +294,17 @@ declare module 'k6/x/rystic' {
     /** Fault and setting controls armed now, the clock aside. */
     armed(simulator?: string): ArmedControl[];
     mark(simulator: string, name: string): void;
-    /** The change since a mark; with no mark, since the last reset. */
+    /**
+     * World state changes on `simulator` since `since` (default: last reset).
+     * Returns `{ since, epoch, added, modified, deleted, counts }` where each
+     * entry in `added` / `modified` / `deleted` is `{ family, owner?, key, before?, after?, paths? }`.
+     * Use `changed(diff, family)` or `record(diff, family, key)` from `k6/x/rystic/shortcuts` to query entries.
+     */
     diff(simulator: string, since?: string): DiffResult;
+    /**
+     * Recorded API calls answered by `simulator`, filtered by `query` (`tail`, `since`, `epoch`, `summary`, `writes`, `wire`).
+     * Returns `{ calls: CallRecord[], seq: number, epoch: number }`.
+     */
     calls(simulator: string, query?: CallsQuery): CallsResult;
     settle(simulator: string, query?: SettleQuery): SettleResult;
     /**
@@ -286,6 +321,28 @@ declare module 'k6/x/rystic' {
      */
     clock(simulator: string, set: ClockSet): void;
     deliver(simulator: string, ask: DeliverAsk): DeliverResult;
+    /**
+     * Signs `user` in (or up) on an auth simulator (such as Clerk) and returns
+     * the session token the app accepts, matching `rystic compose session`.
+     */
+    session(simulator: string, user: string, options?: SessionOptions): string;
+    /**
+     * Pays a checkout session (`ref` — its id, checkout URL, or client secret)
+     * on a payments simulator (such as Stripe) as `email` and returns the
+     * redirect `Location` URL (or `""` if none), matching `rystic compose checkout`.
+     */
+    checkout(simulator: string, ref: string, email: string): string;
+    /**
+     * Takes `action` on a billing portal page (`ref` — its URL) on a payments
+     * simulator (such as Stripe) and returns the redirect `Location` URL,
+     * matching `rystic compose portal`.
+     */
+    portal(simulator: string, ref: string, action: string): string;
+    /**
+     * Returns every email message delivered to `address` on a mail simulator
+     * (such as Resend), matching `rystic compose inbox`.
+     */
+    inbox<M = InboxMessage>(simulator: string, address: string): M[];
     /**
      * The requests the stack's receiver took under `name`. With a wait, it
      * returns once they hold one `until` accepts, and throws past `timeoutMs`.
@@ -503,7 +560,7 @@ declare module 'k6/x/rystic/tree' {
 declare module 'k6/x/rystic/shortcuts' {
   import type { Page } from 'k6/browser';
   import type { CookieJar, RefinedResponse } from 'k6/http';
-  import type { DiffResult } from 'k6/x/rystic';
+  import type { DiffResult, InboxMessage, SessionOptions } from 'k6/x/rystic';
 
   /**
    * Which calls a fault takes and for how long: `onCalls` numbers them from
@@ -530,13 +587,20 @@ declare module 'k6/x/rystic/shortcuts' {
     afterHandler?: boolean;
   }
 
-  /** Refuses each call to `endpoint` (`METHOD /path`, `METHOD /prefix/*` or `*`) with `status` and its body. */
+  /**
+   * Refuses each call to `endpoint` with `status` and its body.
+   * Endpoint glob syntax: `'METHOD /exact/path'` (e.g. `'POST /v1/checkout/sessions'`),
+   * `'METHOD /prefix/*'` (matches served routes under the prefix), or `'*'` (every route).
+   */
   export function fail(simulator: string, endpoint: string, options: Refusal & FaultWhen): void;
-  /** Refuses each call as the service's rate limit does, with the refusal the simulator declares unless one is given. */
+  /**
+   * Refuses each call to `endpoint` (`'METHOD /path'`, `'METHOD /prefix/*'`, or `'*'`)
+   * as the service's rate limit does, with the refusal the simulator declares unless one is given.
+   */
   export function rateLimit(simulator: string, endpoint: string, options?: Partial<Refusal> & FaultWhen & { retryAfter?: number }): void;
-  /** Holds each call `ms` milliseconds, then drops it unanswered. */
+  /** Holds each call to `endpoint` (`'METHOD /path'`, `'METHOD /prefix/*'`, or `'*'`) for `ms` milliseconds, then drops it unanswered. */
   export function stall(simulator: string, endpoint: string, ms: number, options?: HangOptions): void;
-  /** Holds each call unanswered until the caller gives up or `clear` turns it off. */
+  /** Holds each call to `endpoint` (`'METHOD /path'`, `'METHOD /prefix/*'`, or `'*'`) unanswered until the caller gives up or `clear` turns it off. */
   export function timeOut(simulator: string, endpoint: string, options?: HangOptions): void;
   /** Refuses each call as a token without its scope: 403 with `WWW-Authenticate: Bearer error="insufficient_scope"`. */
   export function refuseScope(simulator: string, endpoint: string, options?: Partial<Refusal> & FaultWhen & { scope?: string }): void;
@@ -551,8 +615,8 @@ declare module 'k6/x/rystic/shortcuts' {
     | { malformed: true; status?: never; stall?: never; timeOut?: never; rateLimit?: never }
   );
   /**
-   * Arms one answer per call number on `endpoint` before the run, counted from
-   * the arm; every call no step names passes.
+   * Arms one answer per call number on `endpoint` (`'METHOD /path'`, `'METHOD /prefix/*'`, or `'*'`)
+   * before the run, counted from the arm; every call no step names passes.
    */
   export function failSequence(simulator: string, endpoint: string, steps: SequenceStep[], options?: { duration?: string; until?: string }): void;
   /** Turns off every fault the fault shortcuts armed, on one simulator or every one. */
@@ -684,4 +748,27 @@ declare module 'k6/x/rystic/shortcuts' {
    * `organization` (its id or name) or else the one the page preselects.
    */
   export function approveConsent(opener: PageOpener, authUrl: string, user: string, options?: { callback?: RegExp | string; organization?: string }): Promise<string>;
+
+  /**
+   * Signs `user` in (or up) on an auth simulator (such as Clerk) and returns
+   * the session token the app accepts, matching `rystic compose session`.
+   */
+  export function session(simulator: string, user: string, options?: SessionOptions): string;
+  /**
+   * Pays a checkout session (`sessionRef` — its id, checkout URL, or client
+   * secret) on a payments simulator (such as Stripe) as `email` and returns
+   * the redirect `Location` URL (or `""` if none), matching `rystic compose checkout`.
+   */
+  export function checkout(simulator: string, sessionRef: string, email: string): string;
+  /**
+   * Takes `action` on a customer billing portal URL (`portalUrl`) on a payments
+   * simulator (such as Stripe) and returns the redirect `Location` URL,
+   * matching `rystic compose portal`.
+   */
+  export function portal(simulator: string, portalUrl: string, action: string): string;
+  /**
+   * Lists every email message delivered to `address` on a mail simulator
+   * (such as Resend), matching `rystic compose inbox`.
+   */
+  export function inbox<M = InboxMessage>(simulator: string, address: string): M[];
 }

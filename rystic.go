@@ -120,7 +120,7 @@ func (a *API) rawContext(ctx context.Context, verb string, args any, wait time.D
 	}
 	if a.ordinals != nil {
 		switch verb {
-		case "sql", "received", "diff", "calls":
+		case "sql", "received", "diff", "calls", "inbox":
 			a.position++
 			a.ordinals[verb]++
 		}
@@ -364,6 +364,92 @@ func (a *API) Deliver(simulator string, ask map[string]any) (sobek.Value, error)
 		Simulator string         `json:"simulator"`
 		Ask       map[string]any `json:"ask"`
 	}{simulator, ask}, 0)
+}
+
+type sessionArgs struct {
+	Simulator    string `json:"simulator"`
+	User         string `json:"user"`
+	SignUp       bool   `json:"sign_up,omitempty"`
+	Password     string `json:"password,omitempty"`
+	Code         string `json:"code,omitempty"`
+	EmailedCode  bool   `json:"emailed_code,omitempty"`
+	RealLifetime bool   `json:"real_lifetime,omitempty"`
+}
+
+// Session signs a user in (or up) on an auth simulator and returns the session
+// token the app accepts, matching `rystic compose session`. (RYS-12423)
+func (a *API) Session(simulator, user string, options map[string]any) (sobek.Value, error) {
+	args := sessionArgs{Simulator: simulator, User: user}
+	for k, v := range options {
+		switch k {
+		case "signUp":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("rystic.session: signUp must be a boolean, got %T", v)
+			}
+			args.SignUp = b
+		case "password":
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("rystic.session: password must be a string, got %T", v)
+			}
+			args.Password = s
+		case "code":
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("rystic.session: code must be a string, got %T", v)
+			}
+			args.Code = s
+		case "emailedCode":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("rystic.session: emailedCode must be a boolean, got %T", v)
+			}
+			args.EmailedCode = b
+		case "realLifetime":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, fmt.Errorf("rystic.session: realLifetime must be a boolean, got %T", v)
+			}
+			args.RealLifetime = b
+		default:
+			return nil, fmt.Errorf("rystic.session: takes signUp, password, code, emailedCode, realLifetime, not %s", k)
+		}
+	}
+	if args.Code != "" && args.EmailedCode {
+		return nil, errors.New("rystic.session: give code or emailedCode, not both")
+	}
+	return a.world("session", args, 0)
+}
+
+// Checkout pays a checkout session (its id, checkout URL, or client secret) on
+// a payments simulator as email and returns the redirect Location URL,
+// matching `rystic compose checkout`. (RYS-12423)
+func (a *API) Checkout(simulator, ref, email string) (sobek.Value, error) {
+	return a.world("checkout", struct {
+		Simulator string `json:"simulator"`
+		Ref       string `json:"ref"`
+		Email     string `json:"email"`
+	}{simulator, ref, email}, 0)
+}
+
+// Portal takes an action on a customer portal URL on a payments simulator and
+// returns the redirect Location URL, matching `rystic compose portal`. (RYS-12423)
+func (a *API) Portal(simulator, ref, action string) (sobek.Value, error) {
+	return a.world("portal", struct {
+		Simulator string `json:"simulator"`
+		Ref       string `json:"ref"`
+		Action    string `json:"action"`
+	}{simulator, ref, action}, 0)
+}
+
+// Inbox returns every email message delivered to address on a mail simulator,
+// matching `rystic compose inbox`. (RYS-12423)
+func (a *API) Inbox(simulator, address string) (sobek.Value, error) {
+	return a.world("inbox", struct {
+		Simulator string `json:"simulator"`
+		Address   string `json:"address"`
+	}{simulator, address}, 0)
 }
 
 // pollInterval is how often a waiting verb asks again unless the journey

@@ -119,6 +119,7 @@ func TestCallReturnsTheBridgesRefusal(t *testing.T) {
 		body, want string
 	}{
 		{409, `{"error":"barrier hold-a is not holding a call"}`, "rystic.arm: barrier hold-a is not holding a call (bridge answered 409)"},
+		{426, `{"error":"stripe speaks control-plane contract 88 and this needs 94; upgrade stripe-twin to 0.0.35"}`, "rystic.arm: stripe speaks control-plane contract 88 and this needs 94; upgrade stripe-twin to 0.0.35"},
 		{502, "upstream gone\n", "rystic.arm: upstream gone (bridge answered 502)"},
 	} {
 		b := testBridge(t, func(w http.ResponseWriter, r *http.Request) {

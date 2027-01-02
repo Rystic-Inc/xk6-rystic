@@ -31,6 +31,10 @@ const fakeRystic = {
   armed(s) { log.push(['armed', s]); return armedNow.filter((c) => s === '' || c.simulator === s); },
   diff(s, since) { log.push(['diff', s, since]); const d = typeof diffs === 'function' ? diffs() : diffs.length > 1 ? diffs.shift() : diffs[0]; return d; },
   calls(s, q) { log.push(['calls', s, q]); return typeof callLog === 'function' ? callLog(q) : callLog; },
+  session(s, u, o) { log.push(['session', s, u, o]); return 'tok_' + u; },
+  checkout(s, r, e) { log.push(['checkout', s, r, e]); return 'http://app.test/success?ref=' + r; },
+  portal(s, r, a) { log.push(['portal', s, r, a]); return 'http://app.test/billing?action=' + a; },
+  inbox(s, a) { log.push(['inbox', s, a]); return [{ id: 'em_1', to: [a], subject: 'Welcome' }]; },
   apps() { return apps; },
 };
 class CookieJar {}
@@ -788,4 +792,33 @@ func TestDeliverMailWritesItsAttachments(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestActorShortcuts(t *testing.T) {
+	run(t, map[string]string{
+		"session checkout portal inbox": `
+			eq(lib.session('clerk', 'alice@example.com'), 'tok_alice@example.com', 'session token');
+			eq(lib.session('clerk', 'bob@example.com', { signUp: true, emailedCode: true, realLifetime: true }), 'tok_bob@example.com', 'session with options');
+			eq(lib.checkout('stripe', 'cs_test_1', 'alice@example.com'), 'http://app.test/success?ref=cs_test_1', 'checkout redirect');
+			eq(lib.portal('stripe', 'http://billing.stripe.com/p/1', 'cancel'), 'http://app.test/billing?action=cancel', 'portal redirect');
+			eq(lib.inbox('resend', 'alice@example.com'), [{ id: 'em_1', to: ['alice@example.com'], subject: 'Welcome' }], 'inbox messages');
+			eq(calls('session'), [
+				['clerk', 'alice@example.com', undefined],
+				['clerk', 'bob@example.com', { signUp: true, emailedCode: true, realLifetime: true }],
+			], 'session calls');
+			eq(calls('checkout'), [['stripe', 'cs_test_1', 'alice@example.com']], 'checkout calls');
+			eq(calls('portal'), [['stripe', 'http://billing.stripe.com/p/1', 'cancel']], 'portal calls');
+			eq(calls('inbox'), [['resend', 'alice@example.com']], 'inbox calls');`,
+		"argument validation": `
+			throws(() => lib.session('', 'alice@example.com'), /session: simulator/);
+			throws(() => lib.session('clerk', ''), /session: user/);
+			throws(() => lib.session('clerk', 'alice@example.com', { code: '424242', emailedCode: true }), /not both/);
+			throws(() => lib.session('clerk', 'alice@example.com', { unknown: true }), /not unknown/);
+			throws(() => lib.checkout('stripe', '', 'a@b.com'), /checkout: session/);
+			throws(() => lib.checkout('stripe', 'cs_1', ''), /checkout: email/);
+			throws(() => lib.portal('stripe', '', 'cancel'), /portal: portalUrl/);
+			throws(() => lib.portal('stripe', 'http://x', ''), /portal: action/);
+			throws(() => lib.inbox('', 'a@b.com'), /inbox: simulator/);
+			throws(() => lib.inbox('resend', ''), /inbox: address/);`,
+	})
 }
