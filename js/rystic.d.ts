@@ -66,8 +66,16 @@ declare module 'k6/x/rystic' {
   }
 
   export interface CallsQuery {
+    /** Return only the last N calls. Pass `0` to read the current `{ seq, epoch }` cursor without fetching entries. */
     tail?: number;
+    /**
+     * Return only calls with `seq > since`. Must be paired with `epoch` from a
+     * prior `rystic.calls()` read; omitting `epoch` returns HTTP 400.
+     */
     since?: number;
+    /**
+     * Epoch from a prior `rystic.calls()` read. Required whenever `since` is set.
+     */
     epoch?: number;
     summary?: boolean;
     writes?: boolean;
@@ -131,7 +139,17 @@ declare module 'k6/x/rystic' {
     advance_to_dues_within_ms?: number;
   }
 
-  export type DeliverAsk = { again: true; record?: string } | { event: string; record: string; field?: string };
+  /**
+   * Request body for `rystic.deliver(simulator, ask)`:
+   * - `{ again: '<event type>', record?: '<id>' }` redelivers the latest logged
+   *   event of that type (optionally narrowed by record id), signed afresh.
+   * - `{ event: '<event type>', record: '<id>', field?: '<member>' }` renders
+   *   and delivers a new event about an existing simulator record (`field` is
+   *   for single-property change events).
+   */
+  export type DeliverAsk =
+    | { again: string; record?: string }
+    | { event: string; record: string; field?: string };
 
   export interface DeliverResult {
     seq: number;
@@ -302,8 +320,13 @@ declare module 'k6/x/rystic' {
      */
     diff(simulator: string, since?: string): DiffResult;
     /**
-     * Recorded API calls answered by `simulator`, filtered by `query` (`tail`, `since`, `epoch`, `summary`, `writes`, `wire`).
-     * Returns `{ calls: CallRecord[], seq: number, epoch: number }`.
+     * Recorded API calls answered by `simulator`, filtered by `query` (`tail`,
+     * `since`, `epoch`, `summary`, `writes`, `wire`). Returns
+     * `{ calls: CallRecord[], total, dropped, seq, epoch }`.
+     * When using `since`, always pass `epoch` from a prior `rystic.calls()`
+     * read (e.g., `const { seq, epoch } = rystic.calls('stripe', { tail: 0 })`,
+     * then `rystic.calls('stripe', { since: seq, epoch })`); omitting `epoch`
+     * returns HTTP 400.
      */
     calls(simulator: string, query?: CallsQuery): CallsResult;
     settle(simulator: string, query?: SettleQuery): SettleResult;
@@ -320,6 +343,16 @@ declare module 'k6/x/rystic' {
      * nothing else; a named simulator's clock takes any ClockSet.
      */
     clock(simulator: string, set: ClockSet): void;
+    /**
+     * Triggers a signed webhook delivery to the app and returns
+     * `{ seq, type, event?, held?, delayed?, deliveries }`. An armed hold or
+     * delay keeps delivery back (HTTP 202) and sets `held` or `delayed` instead
+     * of delivering right away. Pass either:
+     * - `{ again: '<event type>', record?: '<id>' }` to replay the latest logged
+     *   event of that type (optionally narrowed by `record`), or
+     * - `{ event: '<event type>', record: '<id>', field?: '<member>' }` to render
+     *   and deliver a new event about an existing record.
+     */
     deliver(simulator: string, ask: DeliverAsk): DeliverResult;
     /**
      * Signs `user` in (or up) on an auth simulator (such as Clerk) and returns
